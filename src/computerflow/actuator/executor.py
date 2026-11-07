@@ -39,8 +39,9 @@ class Executor:
     def needs_confirmation(self, action: Action, context: DesktopContext) -> bool:
         if self.config.practice_mode or isinstance(action, (VisualClick, LaunchApplication)):
             return True
-        if isinstance(action, UIElementAction) and context.ui:
-            element = next((e for e in context.ui.elements if e.id == action.element_id), None)
+        if isinstance(action, UIElementAction):
+            elements = context.ui.elements if context.ui else ()
+            element = next((e for e in elements if e.id == action.element_id), None)
             # Activating an arbitrary provider button, menu item or link may commit a change.
             # Tabs are simple selection; other elements require specific confirmation.
             return (

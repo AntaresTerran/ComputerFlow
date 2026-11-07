@@ -11,11 +11,77 @@ from computerflow.app import Assistant
 from computerflow.audio.recorder import pcm_to_wav
 from computerflow.brain.llama_cpp import LlamaCppBackend
 from computerflow.core.config import Config, ModelConfig
-from computerflow.core.contracts import Ask, InspectUI
+from computerflow.core.contracts import Ask, InspectUI, SetVolume
 from computerflow.core.errors import BackendError
 from computerflow.core.jobs import Job, State
 from computerflow.platform.contracts import ScreenSnapshot, Window
 from computerflow.platform.geometry import Rect
+
+
+@pytest.mark.parametrize("reply", ["30", "30%", "dreißig"])
+async def test_volume_reply_uses_the_pending_percentage_question(context, reply):
+    model = backend(lambda _: pytest.fail("percentage should be resolved locally"))
+    try:
+        pending = Ask(kind="ask", question="Wie viel?", reply="volume")
+        decision = await model.plan(reply, context, Job(5), pending)
+        assert isinstance(decision.action, SetVolume) and decision.action.level == 30
+    finally:
+        await model.close()
+
+
+async def test_window_reply_can_name_both_application_and_window(context):
+    windows = tuple(
+        w.model_copy(update={"title": title, "application": "Editor"})
+        for w, title in zip(context.windows, ("Notizen – Editor", "Aufgaben – Editor"), strict=True)
+    )
+    context = context.model_copy(update={"windows": windows})
+    model = backend(lambda _: pytest.fail("window reply should be resolved locally"))
+    try:
+        pending = Ask(kind="ask", question="Welches Fenster?", reply="window")
+        result = await model.plan("Editor Notizen", context, Job(5), pending)
+        assert result.action.type == "focus_window" and result.action.window_id == windows[0].id
+    finally:
+        await model.close()
+
+
+async def test_spoken_app_command_is_not_a_tab_shorthand(context):
+    window = context.windows[0].model_copy(update={"application": "Editor"})
+    model = backend(lambda _: completion('{"kind":"ask","question":"Welcher Befehl?"}'))
+    try:
+        result = await model.plan(
+            "Editor speichern", context.model_copy(update={"windows": (window,)}), Job(5)
+        )
+        assert isinstance(result, Ask) and result.reply is None
+    finally:
+        await model.close()
+
+
+@pytest.mark.parametrize("coords,mark", [((320, 200), 17), ((None, None), 17), ((320, 200), -1)])
+async def test_unknown_image_mark_uses_coordinates_or_returns_no_match(coords, mark):
+    area = Rect(0, 0, 400, 300)
+    screen = ScreenSnapshot(
+        "s", "w", "m", area, area, (400, 300), (0, 0), time.monotonic(), b"fixture"
+    )
+    model = backend(
+        lambda _: completion(json.dumps({"x": coords[0], "y": coords[1], "mark": mark}))
+    )
+    try:
+        assert await model.locate("Ziel", screen, Job(5)) == (
+            coords if coords[0] is not None else None
+        )
+    finally:
+        await model.close()
+
+
+async def test_short_app_volume_cannot_turn_into_a_system_volume_reply(context):
+    app = context.windows[0].model_copy(update={"application": "Player"})
+    context = context.model_copy(update={"windows": (app,)})
+    model = backend(lambda _: pytest.fail("known application is resolved locally"))
+    try:
+        result = await model.plan("Player lauter", context, Job(5))
+        assert isinstance(result, Ask) and result.reply is None and "Player" in result.question
+    finally:
+        await model.close()
 
 
 def backend(handler, repairs=1):

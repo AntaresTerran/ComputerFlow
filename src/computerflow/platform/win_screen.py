@@ -129,6 +129,7 @@ class WindowsScreen:
         return point.x, point.y
 
     def at(self, point):
+        self.physical()
         hwnd = self.u.WindowFromPoint(w.POINT(*point))
         return self.u.GetAncestor(hwnd, 2) if hwnd else None
 
@@ -205,8 +206,10 @@ class WindowsScreen:
             marks=marks,
         )
 
-    async def preview(self, point, duration, job, marks=()):
+    async def preview(self, point, duration, job, marks=(), *, on_ready):
+        self.physical()
         if not duration:
+            on_ready()
             return
         u = self.u
         _api(
@@ -263,6 +266,7 @@ class WindowsScreen:
                 if not u.SetWindowPos(hwnd, -1, left, top, width, height, 0x50):
                     raise PlatformError("Klickvorschau konnte nicht positioniert werden")
                 u.UpdateWindow(hwnd)
+            on_ready()
             await job.guard(asyncio.sleep(duration / 1000))
         finally:
             for hwnd in overlays:

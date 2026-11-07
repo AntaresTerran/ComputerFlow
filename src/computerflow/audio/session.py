@@ -10,6 +10,7 @@ from computerflow.audio.speaker import SpeakerVerifier
 from computerflow.audio.trigger import KeyboardTrigger
 from computerflow.audio.wake import (
     BYTES_PER_SECOND,
+    COMMAND_GAP_SECONDS,
     VoiceActivity,
     VoskSource,
     WakeSource,
@@ -80,6 +81,8 @@ class VoiceSession:
 
     def start(self, wake_end: int | None = None, recognized_at: int | None = None) -> None:
         if self.recording or (self.task and not self.task.done()):
+            if wake_end is None and (self.wake_end is not None or not self.recording):
+                self.trigger.recording_finished()
             return
         self.epoch += 1
         self.feedback.interrupt()
@@ -258,6 +261,12 @@ class VoiceSession:
                         and captured_at > self.assistant.confirmation_started
                         and detection.start is not None
                         and detection.start >= confirmation_cutoff
+                        and (
+                            detection.previous_end is None
+                            or detection.previous_end <= confirmation_cutoff
+                            or detection.start - detection.previous_end
+                            >= COMMAND_GAP_SECONDS * BYTES_PER_SECOND
+                        )
                         and not own_audio
                     ):
                         self.status("Sprachfreigabe erkannt")

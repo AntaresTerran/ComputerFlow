@@ -21,6 +21,7 @@ from computerflow.runtime.manager import lifecycle_lock, runtime_root
 Purpose = Literal["wake", "stop"]
 STOP_WORDS = {"stop", "stopp", "abbrechen"}
 BYTES_PER_SECOND = 32000
+COMMAND_GAP_SECONDS = 0.35
 
 
 def model_path(config: Config, *, speaker: bool = False) -> Path:
@@ -77,6 +78,7 @@ class Detection:
     end: int  # Absolute byte position in the current microphone stream.
     confirmation: bool = False
     start: int | None = None
+    previous_end: int | None = None
 
 
 class WakeSource(Protocol):
@@ -128,6 +130,7 @@ class VoskSource:
         self._end = 0
         self._last_voice = 0
         self._next_partial = 0
+        self._partial_stop = None
         self._stop_audio = bytearray()
         self._vad = None
 
@@ -152,25 +155,36 @@ class VoskSource:
         elif quiet or expired:
             result = json.loads(self._stream.FinalResult())
             final = True
-        elif purpose == "wake" and self._end >= self._next_partial:
+        elif self._end >= self._next_partial:
             self._next_partial = self._end + 4800
             result = json.loads(self._stream.PartialResult())
         else:
             return None
         words = result.get("result" if final else "partial_result", [])
-        detection = self._detect(words, purpose)
+        detection = self._detect(words, purpose, partial=not final)
+        if purpose == "stop" and not final:
+            previous, self._partial_stop = self._partial_stop, detection
+            if (
+                not detection
+                or not previous
+                or (
+                    detection.confirmation != previous.confirmation
+                    or abs(detection.end - previous.end) > 3200
+                )
+            ):
+                detection = None
         if final or detection:
             self.reset()
         return detection
 
-    def _detect(self, words: list[dict], purpose: Purpose) -> Detection | None:
+    def _detect(self, words: list[dict], purpose: Purpose, *, partial=False) -> Detection | None:
         if not words:
             return None
         threshold = 1.0 - self.sensitivity
         if purpose == "wake":
             previous_end = 0.0
             for index, word in enumerate(words):
-                clear_boundary = not index or word["start"] - previous_end >= 0.35
+                clear_boundary = not index or word["start"] - previous_end >= COMMAND_GAP_SECONDS
                 # A faint concurrent voice can decode as a tiny token immediately before
                 # the keyword. Keep the boundary for ordinary sentences.
                 short_leading_token = (
@@ -182,23 +196,37 @@ class VoskSource:
                 previous_end = word["end"]
             return None
         names = [word["word"] for word in words]
-        if names == ["computer", "bestätigen"] and min(word["conf"] for word in words) >= 0.60:
+        end = self._start + 2 * round(words[-1]["end"] * 16000)
+        if partial and self._end - end < 4800:
+            return None
+        threshold = 0.75 if partial else 0.60
+        if (
+            names[-2:] == ["computer", "bestätigen"]
+            and min(w["conf"] for w in words[-2:]) >= threshold
+        ):
             return Detection(
-                self._start + 2 * round(words[-1]["end"] * 16000),
+                end,
                 confirmation=True,
-                start=self._start + 2 * round(words[0]["start"] * 16000),
+                start=self._start + 2 * round(words[-2]["start"] * 16000),
+                previous_end=self._start + 2 * round(words[-3]["end"] * 16000)
+                if len(words) > 2
+                else None,
             )
-        if names[0] == "computer":
-            names = names[1:]
-        if len(names) == 1 and names[0] in STOP_WORDS | {"shop"}:
-            word = words[-1]
-            confidence = 0.48
-            if names[0] == "shop":
-                if not self._confirms_stop():
-                    return None
-                confidence = 0.32
-            if word["conf"] >= confidence:
-                return Detection(self._start + 2 * round(word["end"] * 16000))
+        prefixed = len(words) > 1 and names[-2] == "computer" and words[-2]["conf"] >= 0.80
+        start = len(words) - (2 if prefixed else 1)
+        if (
+            not prefixed
+            and start
+            and words[start]["start"] - words[start - 1]["end"] < COMMAND_GAP_SECONDS
+        ):
+            return None
+        word = words[-1]
+        confidence = 0.42 if prefixed else threshold if partial or start else 0.48
+        if names[-1] in STOP_WORDS and word["conf"] >= confidence:
+            return Detection(end)
+        if not partial and not start and names[-1] == "shop" and word["conf"] >= 0.32:
+            if self._confirms_stop():
+                return Detection(end)
         return None
 
     def _confirms_stop(self) -> bool:

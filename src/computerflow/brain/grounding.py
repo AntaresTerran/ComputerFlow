@@ -74,6 +74,18 @@ def app_name_prefix(target: str, label: str) -> bool:
     return len(target) >= 3 and any(target == "".join(words[:i]) for i in range(1, len(words)))
 
 
+def matching_named(items, target, labels):
+    bare = re.sub(r"^(?:der|die|das|den|dem|ein(?:e|en|em|er)?)\s+", "", target, flags=re.I)
+    keys = tuple(dict.fromkeys(filter(None, map(normalized_name, (target, bare)))))
+    for key in keys:
+        exact = [item for item in items if any(key == normalized_name(n) for n in labels(item))]
+        if exact:
+            return exact
+    return [
+        item for item in items if any(app_name_prefix(key, n) for key in keys for n in labels(item))
+    ]
+
+
 def application_vocabulary(context: DesktopContext) -> tuple[str, ...]:
     result = {}
     names = [window.application for window in context.windows]
@@ -129,7 +141,10 @@ def ground(intent: Intent, context: DesktopContext, command: str):
                     if any(
                         app_name_prefix(target, label) for label in (w.application, *w.app_aliases)
                     )
-                    or target in normalized_name(w.title)
+                    or (
+                        len(target) >= 3
+                        and f" {name_words(action.target)} " in f" {name_words(w.title)} "
+                    )
                 ]
         if len(matches) != 1:
             if not matches:
@@ -186,21 +201,17 @@ def ground(intent: Intent, context: DesktopContext, command: str):
                 level=action.level,
             ),
         )
-    matches = [
+    eligible = [
         s
         for s in context.media_sessions
-        if (
-            not action.target
-            or any(
-                normalized_name(action.target) in normalized_name(alias)
-                for alias in (s.app, *s.app_aliases)
-            )
-        )
-        and (
-            getattr(s, f"can_{action.operation}")
-            or s.status == ("playing" if action.operation == "play" else "paused")
-        )
+        if getattr(s, f"can_{action.operation}")
+        or s.status == ("playing" if action.operation == "play" else "paused")
     ]
+    matches = (
+        matching_named(eligible, action.target, lambda s: (s.app, *s.app_aliases))
+        if action.target
+        else eligible
+    )
     if len(matches) != 1:
         return Ask(
             kind="ask",

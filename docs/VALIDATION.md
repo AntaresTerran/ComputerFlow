@@ -1,5 +1,12 @@
 # Lokale Abnahme
 
+## Korrekturen aus den Code-Reviews vom 7. November 2026
+
+- 221 automatisierte Tests einschließlich lesender Windows-Integration bestanden. Die zusätzlichen Fälle prüfen unter anderem die F6-Freigabe während der Klickvorschau, den Dienstwechsel bei gleichbleibendem Fenstertitel mit anschließender frischer Aufnahme sowie den CPU-Fallback bei einem früh beendeten Vulkan-Prozess.
+- Das aktualisierte `validate_release.py` lädt und verarbeitet synthetische Lautstärke- und Abbruchaufträge über den echten PTT-Pfad und das lokale Modell. Für diese Prüfung wurde der Desktop simuliert. Die vollständige Abnahme mit echten Systemaktionen bleibt ein separater Durchlauf.
+- Die synthetische Sprachabnahme bestand. In einer zusätzlichen Probe mit leise überlagerter synthetischer Sprache erkannte Vosk „Computer, Stopp“ und die Freigabephrase. Einzelnes „Stopp“ und „Abbrechen“ wurden in dieser Mischung verfehlt. Die Prüfung der Freigabe gegen den Zeitpunkt der eigenen Ausgabe erfolgt separat in der Aufnahmesitzung.
+- Die Prozessidentität gehosteter Apps wurde mit simulierten sichtbaren und ausgeblendeten Kindfenstern geprüft. [Windows-Dokumentation zur Kindfensterauflistung](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumchildwindows)
+
 ## Praxistest-Rückmeldung vom 7. November 2026
 
 - 200 automatisierte Tests einschließlich Windows-Integration bestanden. Ruff meldete keine Abweichungen.

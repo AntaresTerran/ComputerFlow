@@ -165,7 +165,7 @@ class WindowsDesktopUI:
     def manual_capture(self):
         return self.capture(self.platform.foreground_id())
 
-    async def preview_action(self, action, context, job):
+    async def preview_action(self, action, context, job, *, on_ready):
         snapshot = context.screen
         hwnd, _, _ = self.target(action.window_id)
         point = snapshot.cursor if action.at_cursor else snapshot.crop.point(action.x, action.y)
@@ -176,7 +176,7 @@ class WindowsDesktopUI:
             if self.config.show_marks
             else ()
         )
-        await self.screen.preview(point, self.config.preview_ms, job, marks)
+        await self.screen.preview(point, self.config.preview_ms, job, marks, on_ready=on_ready)
 
     def _check_element(self, action, context, job):
         hwnd, window, rect = self.target(action.window_id)
@@ -255,17 +255,20 @@ class WindowsDesktopUI:
             changed = lambda: bool(pattern.CurrentIsSelected)  # noqa: E731
             send = pattern.Select
         else:
+            root = self.uia.client.ElementFromHandle(hwnd)
+            before = self.uia.invoke_state(root, item, window.pid)
 
-            def signature():
-                state = self.uia.inspect(hwnd, window, rect, job)
-                return (
-                    self.platform._window(hwnd).title,
-                    state.focus,
-                    tuple((e.native_id, e.label, e.rect) for e in state.elements),
+            def changed():
+                current = self.platform._window(hwnd)
+                after = self.uia.invoke_state(root, item, window.pid)
+                return bool(
+                    current
+                    and current.title != window.title
+                    or before is not None
+                    and after is not None
+                    and before != after
                 )
 
-            before = signature()
-            changed = lambda: signature() != before  # noqa: E731
             send = pattern.Invoke
         job.check()
         self.target(action.window_id)
@@ -406,7 +409,7 @@ class WindowsDesktopUI:
                 raise PlatformError("Der ursprüngliche Monitor ist nicht mehr verfügbar")
             if self.screen.at(point) != hwnd or self.screen.cursor() != initial_cursor:
                 raise PlatformError("Das Klickziel ist verdeckt oder die Maus wurde übernommen")
-            if initial_cursor != snapshot.cursor:
+            if action.at_cursor and initial_cursor != snapshot.cursor:
                 raise PlatformError("Mausposition hat sich seit der Aufnahme geändert")
             self._check_capture(snapshot.crop)
 

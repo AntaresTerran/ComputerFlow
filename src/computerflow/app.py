@@ -1,8 +1,11 @@
 import asyncio
+import logging
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import PurePath
 
 from computerflow.actuator.executor import Confirmation, Executor
 from computerflow.brain.contracts import InferenceBackend
@@ -39,6 +42,15 @@ class HistoryEntry:
     message: str
     executed: tuple[str, ...]
     elapsed_seconds: float
+
+
+def _log_component_error(job, exc):
+    # Exception text may include a private UI label or input.
+    frames = " <- ".join(
+        f"{PurePath(frame.filename).name}:{frame.lineno}"
+        for frame in reversed(traceback.extract_tb(exc.__traceback__))
+    )
+    logging.getLogger(__name__).error("Auftrag %s: %s (%s)", job.id[:8], type(exc).__name__, frames)
 
 
 class Assistant:
@@ -114,7 +126,7 @@ class Assistant:
             raise PlatformError("Zielfenster hat sich geändert")
         if request.operation == "activate" and request.window:
             windows = matching_surface_windows(context.windows, request.window)
-            if all(w.id != context.foreground_id for w in windows):
+            if request.scope_tab is not None or all(w.id != context.foreground_id for w in windows):
                 return await self._tab_decision(request, context, job)
         inspect = getattr(self.platform, "inspect_ui", None)
         if not inspect or not context.foreground_id:
@@ -220,10 +232,25 @@ class Assistant:
         if not matches and request.exact_tab:
             return Ask(
                 kind="ask",
-                question=f"Wie heißt der offene Tab „{request.value}“ genau?",
-                reply="tab",
+                question="Sag den Auftrag bitte erneut oder nenne App und offenen Tab.",
             ), context
-        if not matches and service and active not in source_windows:
+        if request.scope_tab is not None:
+            source = InspectUI(kind="inspect_ui", operation="tab", value=service)
+            if not any(
+                ui.window_id == context.foreground_id
+                and e.native_id == request.scope_tab
+                and e.selected
+                for ui, e in matching_tabs(source, observed)
+            ):
+                return Ask(
+                    kind="ask", question=f"Aktiviere den Tab von „{service}“ erneut."
+                ), context
+            if scoped_click:
+                return await self._ui_decision(
+                    request.model_copy(update={"window": None, "scope_tab": None}), context, job
+                )
+            source_windows = []
+        elif not matches and service and active not in source_windows:
             source = InspectUI(kind="inspect_ui", operation="tab", value=service)
             service_tabs = matching_tabs(source, observed)
             if len(service_tabs) == 1:
@@ -234,7 +261,11 @@ class Assistant:
                         kind="steps", commands=(self._focus_action(context, ui.window_id), followup)
                     ), context
                 return Steps(
-                    kind="steps", commands=(self._select_tab(context, ui, element), followup)
+                    kind="steps",
+                    commands=(
+                        self._select_tab(context, ui, element),
+                        followup.model_copy(update={"scope_tab": element.native_id}),
+                    ),
                 ), context.model_copy(update={"ui": ui})
             if len(source_windows) != 1 or request.window_id:
                 return Ask(
@@ -397,18 +428,25 @@ class Assistant:
         if action.type == "launch_application":
             return f"Die registrierte App „{context.launch_target.name}“ öffnen"
         if action.type == "media_control":
-            target = next(s for s in context.media_sessions if s.id == action.session_id)
+            target = next((s for s in context.media_sessions if s.id == action.session_id), None)
+            if target is None:
+                raise ComputerFlowError("Wiedergabesitzung fehlt in der Freigabe")
             operation = "Wiedergabe starten" if action.operation == "play" else "pausieren"
             return f"{target.app} {operation}"
         if action.type == "set_volume":
             return f"Systemlautstärke auf {action.level} Prozent setzen"
         if action.type == "set_app_volume":
-            target = next(s for s in context.audio_sessions if s.id == action.session_id)
+            target = next((s for s in context.audio_sessions if s.id == action.session_id), None)
+            if target is None:
+                raise ComputerFlowError("App-Lautstärkeziel fehlt in der Freigabe")
             return f"Lautstärke von {target.app} auf {action.level} Prozent setzen"
         if action.type == "write_text":
             return f"In {window} den Text „{action.text}“ eingeben"
         if action.type == "ui_element":
-            target = next(e for e in context.ui.elements if e.id == action.element_id)
+            elements = context.ui.elements if context.ui else ()
+            target = next((e for e in elements if e.id == action.element_id), None)
+            if target is None:
+                raise ComputerFlowError("Oberflächenelement fehlt in der Freigabe")
             return f"In {window} {target.role} „{target.label}“ über Windows-Accessibility bedienen"
         if action.type == "visual_click":
             point = (
@@ -423,15 +461,6 @@ class Assistant:
         if not self.executor.needs_confirmation(action, context):
             return None
         preview = getattr(self.platform, "preview_action", None)
-        if isinstance(action, VisualClick) and preview:
-            await job.guard(preview(action, context, job))
-        if not self.platform.context_is_current(context):
-            job.cancel()
-            job.check()
-        self._confirm_event.clear()
-        confirmation = self.executor.request_confirmation(action, context, job)
-        self._confirmation = confirmation
-        self.confirmation_started = time.perf_counter()
         description = self._describe(action, context)
         mode = "Übungsfreigabe" if self.config.execution.practice_mode else "Freigabe"
         controls = (
@@ -439,15 +468,31 @@ class Assistant:
             if self.config.execution.voice_confirmation and on_confirmation
             else "F6"
         )
-        self.status(f"{mode} mit {controls}: {description}")
-        if on_confirmation:
-            on_confirmation(f"{description}. Drücke F6 für die Freigabe.")
+        confirmation = None
+
+        def announce():
+            nonlocal confirmation
+            if not self.platform.context_is_current(context):
+                job.cancel()
+            job.check()
+            self._confirm_event.clear()
+            confirmation = self.executor.request_confirmation(action, context, job)
+            self._confirmation = confirmation
+            self.confirmation_started = time.perf_counter()
+            self.status(f"{mode} mit {controls}: {description}")
+            if on_confirmation:
+                on_confirmation(f"{description}. Drücke F6 für die Freigabe.")
+
         watcher = asyncio.create_task(self._watch_context(context, job))
         try:
+            if isinstance(action, VisualClick) and preview:
+                await job.guard(preview(action, context, job, on_ready=announce))
+            else:
+                announce()
             await job.guard(
                 asyncio.wait_for(
                     self._confirm_event.wait(),
-                    timeout=self.config.execution.confirmation_timeout_seconds,
+                    timeout=max(0, confirmation.expires_at - time.monotonic()),
                 )
             )
         except TimeoutError:
@@ -532,6 +577,7 @@ class Assistant:
                     message, expected = await self._perform(item, current, job, on_confirmation)
                     if job.state != State.DONE or not isinstance(item, Act) or not pending:
                         break
+                    job.captures.clear()
                     context = await job.guard(self.platform.snapshot())
                     if context.foreground_id != expected:
                         raise ComputerFlowError(
@@ -543,13 +589,16 @@ class Assistant:
             job.state = State.CANCELLED
             message = str(exc)
         except ComputerFlowError as exc:
+            if isinstance(exc, PlatformError) and exc.__cause__ is not None:
+                _log_component_error(job, exc.__cause__)
             job.state = State.FAILED
             message = str(exc)
         except asyncio.CancelledError:
             job.cancel()
             message = "Auftrag abgebrochen"
             raise
-        except Exception:
+        except Exception as exc:
+            _log_component_error(job, exc)
             job.state = State.FAILED
             message = "Unerwarteter Komponentenfehler; Auftrag sicher beendet"
         finally:

@@ -109,14 +109,15 @@ async def diagnose(config: Config, offline: bool) -> int:
         report["microphone"] = "nicht bereit; devices und Windows-Mikrofonfreigabe prüfen"
         okay = False
     if not offline:
-        managed = ManagedRuntime(config)
-        state = managed.connection() if config.runtime.managed else None
-        backend = LlamaCppBackend(
-            config.model,
-            api_key=state["api_key"] if state else None,
-            runtime_info=managed.public_status() if state else None,
-        )
+        backend = None
         try:
+            managed = ManagedRuntime(config)
+            state = managed.connection() if config.runtime.managed else None
+            backend = LlamaCppBackend(
+                config.model,
+                api_key=state["api_key"] if state else None,
+                runtime_info=managed.public_status() if state else None,
+            )
             report["inference"] = await Job(10).guard(backend.probe())
             if report["inference"]["audio_input_reported"] is not True:
                 okay = False
@@ -124,7 +125,8 @@ async def diagnose(config: Config, offline: bool) -> int:
             report["inference"] = str(exc)
             okay = False
         finally:
-            await backend.close()
+            if backend is not None:
+                await backend.close()
     else:
         report["inference"] = "nicht geprüft (--offline)"
     print(json.dumps(report, indent=2, ensure_ascii=True))

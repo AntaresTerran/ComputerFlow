@@ -1,5 +1,7 @@
 import asyncio
 import time
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +29,8 @@ from computerflow.platform.contracts import (
     Window,
 )
 from computerflow.platform.geometry import Rect
+from computerflow.platform.win_uia import WindowsUIA
+from computerflow.platform.windows import WindowsPlatform
 
 
 @pytest.mark.parametrize(
@@ -41,6 +45,111 @@ def test_spoken_text_scope_is_not_inserted(prefix, context):
     request = parse_desktop(f"{prefix} Grüße aus Köln.", context)
     assert isinstance(request, InspectUI) and request.operation == "write"
     assert request.value == "Grüße aus Köln."
+
+
+def test_tab_scope_suffix_and_browser_step_preserve_literal_title(context):
+    window = context.windows[1].model_copy(update={"application": "Firefox"})
+    context = context.model_copy(update={"windows": (window,)})
+    request = parse_desktop("Wechsle auf den Tab Home Assistant von Firefox", context)
+    assert (request.window, request.value) == ("Firefox", "Home Assistant")
+    request = parse_desktop("Wechsle auf den Tab Leben in Berlin", context)
+    assert (request.window, request.value) == (None, "Leben in Berlin")
+    plan = parse_desktop("Computer, wechsle zu Firefox und fokussiere die Adressleiste", context)
+    assert plan.commands == ("wechsle zu Firefox", "fokussiere die Adressleiste")
+    request = parse_desktop("Schreibe „Grüße aus Köln!“.", context)
+    assert request.value == "Grüße aus Köln!"
+
+
+@pytest.mark.parametrize("name,automation_id", [("Chatnachricht", ""), ("Nachricht", "chat-input")])
+def test_chat_field_can_be_identified_by_compound_or_automation_id(name, automation_id):
+    uia = WindowsUIA.__new__(WindowsUIA)
+    uia.client = SimpleNamespace(CompareElements=lambda left, right: left is right)
+    root = object()
+    item = SimpleNamespace(CurrentName=name, CurrentAutomationId=automation_id)
+    assert uia.is_chat(item, root)
+
+
+def test_hosted_window_uses_exact_identity_of_visible_child(monkeypatch):
+    platform = WindowsPlatform.__new__(WindowsPlatform)
+    platform._enum_proc = lambda callback: callback
+
+    def window_pid(hwnd, pid):
+        pid._obj.value = hwnd
+
+    def enum_children(hwnd, callback, data):
+        assert hwnd == 0x10
+        for child in (2, 3):
+            if not callback(child, data):
+                break
+
+    platform.user32 = SimpleNamespace(
+        EnumChildWindows=enum_children,
+        GetWindowThreadProcessId=window_pid,
+        IsWindowVisible=lambda hwnd: hwnd == 3,
+    )
+    monkeypatch.setattr(
+        "computerflow.platform.windows.package_app_id",
+        lambda pid: {1: "", 2: "Hidden!App", 3: "Expected!App"}[pid],
+    )
+    host = Window(id="10:1", title="Hosted App", process_name="ApplicationFrameHost.exe", pid=1)
+    assert platform._package_identity(host, "expected!app")
+    assert not platform._package_identity(host, "hidden!app")
+
+
+@pytest.mark.parametrize(
+    "command", ["Klicke in Videodienst auf Juli", "Wechsle den Videodienst-Stream auf Juli"]
+)
+async def test_service_tab_selection_continues_with_unchanged_window_title(
+    context, desktop, command
+):
+    tab = Element(
+        "service", (1, 9), "Start – Videodienst", "Registerkarte", Rect(0, 0, 80, 25), "select"
+    )
+    area = Rect(0, 0, 300, 200)
+
+    async def inspect_tabs(window_id, job):
+        if window_id != context.foreground_id:
+            return UIContext("tabs", window_id, time.monotonic())
+        selected = any(action.type == "ui_element" for action in desktop.calls)
+        return UIContext("tabs", window_id, time.monotonic(), (replace(tab, selected=selected),))
+
+    async def inspect_ui(window_id, job):
+        return UIContext("ui", window_id, time.monotonic())
+
+    class Backend:
+        async def plan(self, command, context, job, clarification):
+            return parse_desktop(command, context)
+
+        async def locate(self, label, snapshot, job):
+            return (500, 400)
+
+    desktop.inspect_tabs = inspect_tabs
+    desktop.inspect_ui = inspect_ui
+    fresh = []
+
+    def capture(window_id, **_):
+        fresh.append(window_id)
+        return ScreenSnapshot(
+            "capture",
+            window_id,
+            "monitor",
+            area,
+            area,
+            (300, 200),
+            (0, 0),
+            time.monotonic(),
+            b"test",
+        )
+
+    desktop.capture = capture
+    assistant = Assistant(Config(), Backend(), desktop, lambda _: None)
+    job = Job(5)
+    job.captures["on_speech_end"] = capture(context.foreground_id)
+    fresh.clear()
+    entry = await assistant.run(command, job, on_confirmation=lambda _: assistant.confirm())
+    assert entry.state == State.DONE
+    assert entry.executed == ("ui_element", "visual_click")
+    assert fresh == [context.foreground_id]
 
 
 def test_named_tab_and_stream_are_not_window_names(context):

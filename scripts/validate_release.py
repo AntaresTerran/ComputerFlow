@@ -5,10 +5,10 @@ Synthetic speech enters the actual bounded PTT recorder; microphone and hook
 availability are checked separately. No personal microphone audio is saved.
 """
 
+import argparse
 import asyncio
 import ctypes
 import json
-import sys
 import time
 import tkinter as tk
 import wave
@@ -19,16 +19,49 @@ import psutil
 
 from computerflow.app import Assistant
 from computerflow.audio.recorder import Recorder
+from computerflow.audio.session import VoiceSession
 from computerflow.audio.trigger import KeyboardTrigger
 from computerflow.brain.llama_cpp import LlamaCppBackend
-from computerflow.cli import PushToTalkSession
-from computerflow.core.config import Config, ExecutionConfig, load_config
+from computerflow.core.config import Config, ExecutionConfig, FeedbackConfig, load_config
 from computerflow.core.jobs import State
 from computerflow.platform.windows import WindowsPlatform
 from computerflow.runtime.manager import ManagedRuntime
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIO = ROOT / ".computerflow/validation"
+
+
+async def run_ptt(path: Path, assistant: Assistant):
+    config = assistant.config
+    quiet = config.model_copy(
+        update={
+            "wake": config.wake.model_copy(update={"enabled": False, "speech_stop": False}),
+            "feedback": FeedbackConfig(mode="silent"),
+        }
+    )
+    session = VoiceSession(quiet, assistant)
+    try:
+        with wave.open(str(path), "rb") as wav:
+            assert (
+                wav.getframerate() == 16000 and wav.getnchannels() == 1 and wav.getsampwidth() == 2
+            )
+            session.start()
+            job_id = session.recording.id
+            while pcm := wav.readframes(800):
+                session.recorder._callback(pcm, len(pcm) // 2, None, False)
+                await asyncio.sleep(0)
+        session.finish()
+        assert session.task is not None, f"PTT-Aufnahme fehlt: {path.name}"
+        await session.task
+        assert assistant.history and assistant.history[-1].job_id == job_id, path.name
+        return assistant.history[-1]
+    finally:
+        if session.recording or session.task and not session.task.done():
+            session.cancel()
+            if session.task:
+                await asyncio.gather(session.task, return_exceptions=True)
+        session.recorder.close()
+        await session.feedback.close()
 
 
 async def validate(config: Config, interactive: bool = False) -> dict:
@@ -64,17 +97,6 @@ async def validate(config: Config, interactive: bool = False) -> dict:
             gui.update()
             await asyncio.sleep(0.01)
 
-    async def run_ptt(name: str, assistant: Assistant):
-        session = PushToTalkSession(config, assistant)
-        with wave.open(str(AUDIO / f"{name}.wav"), "rb") as wav:
-            assert wav.getframerate() == 16000 and wav.getnchannels() == 1
-            session.start()
-            while pcm := wav.readframes(800):
-                session.recorder._callback(pcm, len(pcm) // 2, None, False)
-                await asyncio.sleep(0)
-        session.finish()
-        return await session.task
-
     try:
         gui.update()
         pump = asyncio.create_task(ui_pump())
@@ -87,7 +109,7 @@ async def validate(config: Config, interactive: bool = False) -> dict:
         await asyncio.sleep(0.1)
         assistant = Assistant(config, backend, desktop)
         start = time.monotonic()
-        result = await run_ptt("volume", assistant)
+        result = await run_ptt(AUDIO / "volume.wav", assistant)
         assert result.state == State.DONE, result
         actual = desktop._speakers().EndpointVolume.GetMasterVolumeLevelScalar() * 100
         assert abs(actual - 39) <= 1, actual
@@ -98,14 +120,14 @@ async def validate(config: Config, interactive: bool = False) -> dict:
         )
 
         start = time.monotonic()
-        result = await run_ptt("focus", assistant)
+        result = await run_ptt(AUDIO / "focus.wav", assistant)
         assert result.state == State.DONE, result
         foreground = desktop._window(desktop.user32.GetForegroundWindow())
         assert foreground.title == "ComputerFlow Testfenster Alpha", foreground
         record("synthetic_speech_ptt_to_real_window_focus", time.monotonic() - start)
 
         start = time.monotonic()
-        result = await run_ptt("ambiguous", assistant)
+        result = await run_ptt(AUDIO / "ambiguous.wav", assistant)
         assert result.state == State.WAITING and not result.executed, result
         record("ambiguous_windows_require_clarification", time.monotonic() - start)
         # Finish the clarification, proving a fresh context is used for the reply.
@@ -132,14 +154,14 @@ async def validate(config: Config, interactive: bool = False) -> dict:
         await asyncio.sleep(0.3)
         for case, desired in (("pause", "paused"), ("play", "playing")):
             start = time.monotonic()
-            result = await run_ptt(case, assistant)
+            result = await run_ptt(AUDIO / f"{case}.wav", assistant)
             assert result.state == State.DONE, result
             context = await desktop.snapshot()
             own = next(s for s in context.media_sessions if s.app == "ComputerFlow.Testplayer")
             assert own.status == desired, own
             record(f"synthetic_speech_ptt_to_real_media_{case}", time.monotonic() - start)
 
-        result = await run_ptt("stop", assistant)
+        result = await run_ptt(AUDIO / "stop.wav", assistant)
         assert result.state == State.CANCELLED and not result.executed, result
         record("spoken_stop_is_never_planned_as_action")
 
@@ -164,21 +186,24 @@ async def validate(config: Config, interactive: bool = False) -> dict:
 
         request_started = asyncio.Event()
 
-        async def on_request(request):
-            if request.url.path == "/v1/chat/completions":
+        async def on_response(response):
+            if response.request.url.path == "/v1/chat/completions":
                 request_started.set()
+                await asyncio.Event().wait()
 
         client = httpx.AsyncClient(
             base_url=config.model.endpoint,
             headers={"Authorization": "Bearer " + state["api_key"]},
             timeout=60,
             trust_env=False,
-            event_hooks={"request": [on_request]},
+            event_hooks={"response": [on_response]},
         )
         cancellable = LlamaCppBackend(config.model, client)
         try:
             control = Assistant(config, cancellable, desktop, lambda _: None)
-            task = asyncio.create_task(control.run("Setze die Systemlautstärke auf 37 Prozent."))
+            task = asyncio.create_task(
+                control.run("Die Systemlautstärke soll bei 37 Prozent liegen.")
+            )
             await asyncio.wait_for(request_started.wait(), 30)
             control.cancel()
             result = await task
@@ -186,7 +211,9 @@ async def validate(config: Config, interactive: bool = False) -> dict:
             record("cancel_live_model_request_discards_action")
 
             request_started.clear()
-            task = asyncio.create_task(control.run("Setze die Systemlautstärke auf 36 Prozent."))
+            task = asyncio.create_task(
+                control.run("Die Systemlautstärke soll bei 36 Prozent liegen.")
+            )
             await asyncio.wait_for(request_started.wait(), 30)
             gui.focus_force()
             await asyncio.sleep(0.1)
@@ -243,8 +270,11 @@ async def validate(config: Config, interactive: bool = False) -> dict:
 
 
 if __name__ == "__main__":
-    cfg = load_config(Path(sys.argv[1]) if len(sys.argv) > 1 else None)
-    result = asyncio.run(validate(cfg, interactive="--interactive" in sys.argv[2:]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path, nargs="?")
+    parser.add_argument("--interactive", action="store_true")
+    args = parser.parse_args()
+    result = asyncio.run(validate(load_config(args.config), interactive=args.interactive))
     output = AUDIO / "report.json"
     output.write_text(json.dumps(result, indent=2, ensure_ascii=True), encoding="utf-8")
     print(json.dumps(result, indent=2, ensure_ascii=True))

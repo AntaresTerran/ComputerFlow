@@ -50,6 +50,7 @@ class Element:
     rect: Rect
     operation: Literal["invoke", "toggle", "select", "write"]
     chat_input: bool = False
+    selected: bool = False
 
 
 @dataclass(frozen=True)

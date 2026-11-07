@@ -4,7 +4,12 @@ import re
 import unicodedata
 
 from computerflow.brain.commands import SWITCH_VERB, command_body
-from computerflow.brain.grounding import app_name_prefix, name_words, normalized_name
+from computerflow.brain.grounding import (
+    app_name_prefix,
+    matching_named,
+    name_words,
+    normalized_name,
+)
 from computerflow.core.contracts import (
     Act,
     Ask,
@@ -32,7 +37,9 @@ NUMBER = r"(?:\d{1,3}|[a-zäöüß]+(?:\s+und\s+[a-zäöüß]+)?)"
 BROWSERS = {"firefox", "chrome", "msedge", "brave", "vivaldi", "opera", "chromium"}
 STEP_BOUNDARY = re.compile(
     r"\s*(?:,\s*dann\s+|\s+und\s+dann\s+|\s+und\s+)"
-    r"(?=(?:schreibe|tippe|klicke|klick|wechsel[et]?|wechsle|öffne|pausiere|setze|erhöhe|senke)\b)",
+    rf"(?=(?:schreibe|tippe|klicke?|{SWITCH_VERB}|öffne|starte|beginne|pausiere|pause|"
+    r"setze|stelle|ändere|erhöhe|senke|verringere|fokussiere|aktiviere|zeige|drücke|wähle|"
+    r"gehe|springe|lade|spiele?|play|abspielen|fortsetzen)\b)",
     re.I,
 )
 CURRENT_TEXT_SCOPE = (
@@ -43,7 +50,7 @@ TAB_VERB = rf"(?:{SWITCH_VERB}|gehe|springe|öffne|aktiviere|wähle)"
 TAB_NAME = r"(?:tab|registerkarte)"
 TAB_FORMS = (
     rf"(?:in\s+(?P<window>.{{1,120}}?)\s+)?(?:auf\s+(?:den|die)|in\s+(?:den|die)|"
-    rf"zum|zur|zu\s+(?:dem|der)|den|die)\s+{TAB_NAME}\s+(?P<title>.{{1,150}})",
+    rf"zum|zur|zu\s+(?:dem|der)|den|die)\s+{TAB_NAME}\s+(?P<title>.{{1,275}})",
     rf"(?:(?:auf|in)\s+)?(?:den|die)\s+(?P<title>.{{1,150}}?)[- ]{TAB_NAME}"
     r"(?:\s+(?:von|in|bei)\s+(?P<window>.{1,120}))?",
     rf"(?:den|die)\s+(?P<window>.{{1,120}}?)[- ]{TAB_NAME}\s+(?:auf|zu)\s+(?P<title>.{{1,150}})",
@@ -71,7 +78,7 @@ def _volume(text, context):
     match = re.fullmatch(
         rf"(?P<verb>setze|stelle|ändere|erhöhe|senke|verringere)\s+(?:die\s+)?"
         rf"(?P<scope>systemlautstärke|lautstärke)"
-        rf"(?:\s+(?:von|für|in|bei)\s+(?P<app>.+?))?\s+"
+        rf"(?:\s+(?:von|vom|für|in|bei|beim)\s+(?P<app>.+?))?\s+"
         rf"(?P<mode>auf|um)\s+(?P<level>{NUMBER})\s*(?:%|prozent(?:punkte)?)",
         text,
         re.I,
@@ -85,18 +92,7 @@ def _volume(text, context):
     if app and match["scope"].casefold() == "systemlautstärke":
         return Ask(kind="ask", question="Meinst du die Systemlautstärke oder die einzelne App?")
     if app:
-        key = normalized_name(app)
-        matches = [
-            s
-            for s in context.audio_sessions
-            if key in {normalized_name(n) for n in (s.app, *s.aliases)}
-        ]
-        if not matches:
-            matches = [
-                s
-                for s in context.audio_sessions
-                if any(app_name_prefix(key, n) for n in (s.app, *s.aliases))
-            ]
+        matches = matching_named(context.audio_sessions, app, lambda s: (s.app, *s.aliases))
         if len(matches) != 1:
             return Ask(kind="ask", question=f"Welche aktive Wiedergabe von „{app}“ meinst du?")
         session = matches[0]
@@ -173,13 +169,9 @@ def parse_desktop(command, context):
     )
     if writing:
         value = writing["value"]
-        if (
-            value.startswith("„")
-            and value.endswith("“")
-            or value.startswith('"')
-            and value.endswith('"')
-        ):
-            value = value[1:-1]
+        quoted = re.fullmatch(r'„(.*)“[.!?]*|"(.*)"[.!?]*', value)
+        if quoted:
+            value = quoted[1] if quoted[1] is not None else quoted[2]
         if safe_text(value):
             return InspectUI(
                 kind="inspect_ui",
@@ -193,11 +185,22 @@ def parse_desktop(command, context):
     for form in TAB_FORMS:
         tab = re.fullmatch(rf"(?:bitte\s+)?{TAB_VERB}\s+(?:bitte\s+)?{form}", text, re.I)
         if tab:
+            title, window = tab["title"], tab["window"]
+            if not window and not re.fullmatch(r'„.*“|".*"', title):
+                for suffix in reversed(list(re.finditer(r"\s+(?:von|in|bei)\s+", title, re.I))):
+                    candidate = title[suffix.end() :]
+                    if len(candidate) <= 120 and matching_app_windows(context.windows, candidate):
+                        title, window = title[: suffix.start()], candidate
+                        break
+            if len(title) > 150:
+                return Ask(
+                    kind="ask", question="Wie heißt die gewünschte Registerkarte?", reply="tab"
+                )
             return InspectUI(
                 kind="inspect_ui",
                 operation="tab",
-                value=tab["title"].strip('"„“') or tab["title"],
-                window=tab["window"],
+                value=title.strip('"„“') or title,
+                window=window,
             )
     stream = re.fullmatch(
         rf"{SWITCH_VERB}\s+(?:den\s+)?(.{{1,80}}?)[- ]stream\s+(?:auf|zu)\s+(.{{1,150}})",

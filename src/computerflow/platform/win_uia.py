@@ -85,31 +85,55 @@ class WindowsUIA:
             return None
         name, operation = role
         label = (item.CurrentName or "").strip()[:150]
+        selected = False
         if operation == "write":
             label = name  # The value of a text field is never its display label.
             if not item.CurrentIsKeyboardFocusable or self.writable(item) is None:
                 return None
-        elif not label or self.pattern(item, operation) is None:
-            return None
+        else:
+            pattern = self.pattern(item, operation) if label else None
+            if pattern is None:
+                return None
+            selected = operation == "select" and bool(pattern.CurrentIsSelected)
         native_id = self.runtime_id(item)
         if not native_id:
             return None
         chat_input = (
             operation == "write" and chat_root is not None and self.is_chat(item, chat_root)
         )
-        return Element(uuid4().hex, native_id, label, name, rect, operation, chat_input)
+        return Element(uuid4().hex, native_id, label, name, rect, operation, chat_input, selected)
 
     def is_chat(self, item, root):
         try:
             for _ in range(12):
                 if not item or self.client.CompareElements(item, root):
                     return False
-                if re.search(r"\bchat\b", item.CurrentName or "", re.I):
+                names = (item.CurrentName or "", item.CurrentAutomationId or "")
+                if any(
+                    re.search(
+                        r"(?:\b(?:live|stream)?chat(?:\b|nachricht|eingabe|fenster|input))",
+                        name,
+                        re.I,
+                    )
+                    for name in names
+                ):
                     return True
                 item = self.walker.GetParentElement(item)
         except self._com_errors:
             return False
         return False
+
+    def invoke_state(self, root, item, pid):
+        try:
+            focused = self.focused(root, pid)
+            return (
+                self.runtime_id(focused) if focused else None,
+                item.CurrentName,
+                item.CurrentIsEnabled,
+                item.CurrentIsOffscreen,
+            )
+        except self._com_errors:
+            return None
 
     def writable(self, item):
         if item.CurrentIsPassword:

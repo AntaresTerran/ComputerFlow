@@ -22,6 +22,23 @@ def parse_explicit_command(command: str):
     text = re.sub(r"\s+bitte$", "", command_body(command).rstrip(".!? "), flags=re.I)
     if re.search(r"\b(?:nicht|kein|keine|keinen|never|don't)\b", text, re.I):
         return None
+    focus = re.fullmatch(
+        rf"(?:{SWITCH_VERB}|fokussiere|aktiviere|zeige)\s+(?:bitte\s+)?"
+        r"(?:(?:zu|zum|zur|auf|in)\s+)?(?:(?:das|die|den|der|dem)\s+)?"
+        r"(?:(?:fenster|app|anwendung|programm)\s+(?:von\s+)?)?(?P<target>.+)",
+        text,
+        re.I,
+    )
+    if focus:
+        if len(focus["target"]) > 256:
+            return None
+        return IntentAct(
+            kind="act", action=FocusIntent(type="focus_window", target=focus["target"])
+        )
+    if re.match(r"(?:öffne|starte)\s+", text, re.I) and not re.match(
+        r"starte\s+(?:die\s+)?wiedergabe\b", text, re.I
+    ):
+        return None
     media_patterns = (
         (r"(?P<target>.+?)\s*[,;:]?\s+(?:pause|pausieren)", "pause"),
         (r"(?P<target>.+?)\s*[,;:]?\s+(?:play|abspielen|fortsetzen)", "play"),
@@ -52,23 +69,6 @@ def parse_explicit_command(command: str):
                     target=target.strip(" ,;:") if target else None,
                 ),
             )
-    focus = re.fullmatch(
-        rf"(?:{SWITCH_VERB}|fokussiere|aktiviere|zeige)\s+(?:bitte\s+)?"
-        r"(?:(?:zu|zum|zur|auf|in)\s+)?(?:(?:das|die|den|der|dem)\s+)?"
-        r"(?:(?:fenster|app|anwendung|programm)\s+(?:von\s+)?)?(?P<target>.+)",
-        text,
-        re.I,
-    )
-    if focus:
-        if len(focus["target"]) > 256:
-            return None
-        return IntentAct(
-            kind="act",
-            action=FocusIntent(
-                type="focus_window",
-                target=focus["target"].strip(),
-            ),
-        )
     return None
 
 

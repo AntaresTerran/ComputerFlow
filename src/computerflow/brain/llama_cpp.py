@@ -17,7 +17,12 @@ from computerflow.brain.commands import (
     is_stop_request,
     parse_explicit_command,
 )
-from computerflow.brain.desktop import has_tab_request, named_tab_reply, parse_desktop
+from computerflow.brain.desktop import (
+    has_tab_request,
+    matching_app_windows,
+    named_tab_reply,
+    parse_desktop,
+)
 from computerflow.brain.grounding import (
     INTENT_ADAPTER,
     FocusIntent,
@@ -28,6 +33,7 @@ from computerflow.brain.grounding import (
     VolumeIntent,
     application_vocabulary,
     ground,
+    matching_named,
 )
 from computerflow.brain.vision import crop_snapshot, marked_png
 from computerflow.core.config import ModelConfig
@@ -66,22 +72,44 @@ Never claim an action has executed. If unclear, ask a short German question.
 
 def resolve_reply(command, context, clarification):
     text = command_body(command).rstrip(".!? ")
-    if not re.fullmatch(r"[\wäöüß-]+(?:\s+[\wäöüß%-]+){0,6}", text, re.I):
+    if not re.fullmatch(r"[\w%-]+(?:\s+[\w%-]+){0,6}", text):
         return None
     if re.search(r"\b(?:auf|von|in|im|bei|stream|chat|of|schreibe|tippe|klicke)\b", text, re.I):
         return None
-    named_tab = named_tab_reply(text, context)
-    if named_tab:
-        return named_tab
     reply = clarification.reply if clarification else None
+    if reply == "volume":
+        suffix = "" if re.search(r"(?:%|\bprozent)$", text, re.I) else " Prozent"
+        return parse_desktop(f"Setze die Systemlautstärke auf {text}{suffix}", context)
+    if (
+        has_volume_request(text)
+        or any(has_media_request(text, operation) for operation in ("play", "pause"))
+        or re.search(
+            r"\b(?:schließen|minimieren|maximieren|speichern|beenden|öffnen)\b", text, re.I
+        )
+    ):
+        return None
     if reply == "tab":
+        named_tab = named_tab_reply(text, context)
+        if named_tab:
+            return named_tab
         title = re.sub(r"^(?:tab|registerkarte)\s+", "", text, flags=re.I)
         if len(title) <= 150:
             return InspectUI(kind="inspect_ui", operation="tab", value=title, exact_tab=True)
-    if reply == "volume":
-        return parse_desktop(f"Setze die Systemlautstärke auf {text}", context)
     if reply == "window":
-        action = FocusIntent(type="focus_window", target=text) if len(text) <= 256 else None
+        if len(text) > 256:
+            return None
+        action = FocusIntent(type="focus_window", target=text)
+        decision = ground(IntentAct(kind="act", action=action), context, command)
+        scoped = named_tab_reply(text, context)
+        if isinstance(decision, Ask) and scoped:
+            windows = matching_app_windows(context.windows, scoped.window)
+            action = FocusIntent(type="focus_window", target=scoped.value)
+            return ground(
+                IntentAct(kind="act", action=action),
+                context.model_copy(update={"windows": windows}),
+                command,
+            )
+        return decision
     elif reply in {"play", "pause"}:
         action = (
             MediaIntent(type="media_control", target=text, operation=reply)
@@ -92,7 +120,7 @@ def resolve_reply(command, context, clarification):
         action = None
     if action:
         return ground(IntentAct(kind="act", action=action), context, command)
-    return None
+    return named_tab_reply(text, context) if reply is None else None
 
 
 class LlamaCppBackend:
@@ -204,7 +232,21 @@ class LlamaCppBackend:
         if desktop is not None:
             return desktop
         tab_request = has_tab_request(command)
-        if re.search(r"\blautstärke\s+(?:von|für|bei|in)\b", command, re.I):
+        relative_app = re.fullmatch(r"(.+?)\s+(?:lauter|leiser)[.!?]*", command_body(command), re.I)
+        if relative_app and (
+            matching_app_windows(context.windows, relative_app[1])
+            or matching_named(
+                context.audio_sessions, relative_app[1], lambda s: (s.app, *s.aliases)
+            )
+        ):
+            return Ask(
+                kind="ask",
+                question=(
+                    f"Auf wie viel Prozent soll ich „{relative_app[1]}“ setzen? "
+                    "Nenne die App noch einmal dazu."
+                ),
+            )
+        if re.search(r"\blautstärke\s+(?:von|vom|für|bei|beim|in)\b", command, re.I):
             return Ask(kind="ask", question="Für welche App und auf welchen Prozentwert?")
         explicit = None if tab_request else parse_explicit_command(command)
         if explicit is not None:
@@ -407,7 +449,12 @@ class LlamaCppBackend:
                 "to a visible tab title only if there is a single clear match."
             )
         data = await self._image_grounding(
-            marked_png(snapshot), instruction, label, ("x", "y", "mark"), job
+            marked_png(snapshot),
+            instruction,
+            label,
+            ("x", "y"),
+            job,
+            mark={"type": ["integer", "null"], "minimum": 0, "maximum": 1000},
         )
         try:
             x, y, mark = (data[key] for key in ("x", "y", "mark"))
@@ -415,14 +462,11 @@ class LlamaCppBackend:
                 element = next(
                     (e for n, e in snapshot.marks if n == mark and type(mark) is int), None
                 )
-                if element is None:
-                    raise ValueError
-                bounds = snapshot.crop.intersect(element.rect)
-                if bounds is None:
-                    raise ValueError
-                return snapshot.crop.normalized(
-                    (bounds.left + bounds.right - 1) // 2, (bounds.top + bounds.bottom - 1) // 2
-                )
+                bounds = snapshot.crop.intersect(element.rect) if element else None
+                if bounds:
+                    return snapshot.crop.normalized(
+                        (bounds.left + bounds.right - 1) // 2, (bounds.top + bounds.bottom - 1) // 2
+                    )
             if type(x) is int and type(y) is int and 0 <= x <= 1000 and 0 <= y <= 1000:
                 return x, y
             if x is None and y is None:

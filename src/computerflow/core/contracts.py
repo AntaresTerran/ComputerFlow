@@ -123,6 +123,7 @@ class InspectUI(StrictModel):
     window_id: Reference | None = None
     source: str | None = Field(default=None, min_length=1, max_length=80)
     exact_tab: bool = False
+    scope_tab: tuple[int, ...] | None = None
 
 
 class OpenApplication(StrictModel):

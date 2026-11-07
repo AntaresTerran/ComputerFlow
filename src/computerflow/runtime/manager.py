@@ -371,9 +371,19 @@ class ManagedRuntime:
                 close_fds=True,
                 creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
             )
+            fallback = "Vulkan-Start fehlgeschlagen; starte ausdrücklich sichtbaren CPU-Fallback"
+            try:
+                created_at = psutil.Process(process.pid).create_time()
+            except psutil.Error as exc:
+                if process.poll() is None:
+                    process.terminate()
+                if kind == attempts[-1]:
+                    raise ComputerFlowError(f"Modellserver ({kind}) endete beim Start") from exc
+                self.status(fallback)
+                continue
             state = {
                 "pid": process.pid,
-                "created_at": psutil.Process(process.pid).create_time(),
+                "created_at": created_at,
                 "executable": str(executable),
                 "endpoint": self.config.model.endpoint,
                 "api_key": key,
@@ -402,9 +412,7 @@ class ManagedRuntime:
                 self._stop()
                 if kind == attempts[-1]:
                     raise
-                self.status(
-                    "Vulkan-Start fehlgeschlagen; starte ausdrücklich sichtbaren CPU-Fallback"
-                )
+                self.status(fallback)
         raise AssertionError("unreachable")
 
     def _wait_ready(self, state: dict) -> None:

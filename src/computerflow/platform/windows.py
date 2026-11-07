@@ -38,7 +38,7 @@ from computerflow.platform.contracts import (
     Window,
 )
 from computerflow.platform.win_apps import WindowsApps, package_app_id
-from computerflow.platform.win_desktop import WindowsDesktopUI
+from computerflow.platform.win_desktop import WindowsDesktopUI, hwnd_for
 
 
 class WindowsPlatform:
@@ -64,6 +64,8 @@ class WindowsPlatform:
         self._enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         u.EnumWindows.argtypes = [self._enum_proc, wintypes.LPARAM]
         u.EnumWindows.restype = wintypes.BOOL
+        u.EnumChildWindows.argtypes = [wintypes.HWND, self._enum_proc, wintypes.LPARAM]
+        u.EnumChildWindows.restype = wintypes.BOOL
         u.IsWindowVisible.argtypes = [wintypes.HWND]
         u.IsWindowVisible.restype = wintypes.BOOL
         u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
@@ -109,8 +111,8 @@ class WindowsPlatform:
     def manual_capture(self):
         return self.ui.manual_capture()
 
-    async def preview_action(self, action, context, job):
-        await self.ui.preview_action(action, context, job)
+    async def preview_action(self, action, context, job, *, on_ready):
+        await self.ui.preview_action(action, context, job, on_ready=on_ready)
 
     def _application(self, pid: int) -> ApplicationInfo:
         if pid not in self._applications:
@@ -339,7 +341,7 @@ class WindowsPlatform:
         target = next((w for w in context.windows if w.id == action.window_id), None)
         if target is None:
             raise PlatformError("Fenster fehlt im Kontext")
-        hwnd = int(target.id.split(":")[0], 16)
+        hwnd = hwnd_for(target.id)
         current = self._window(hwnd)
         if current != target or not self.user32.IsWindowVisible(hwnd):
             raise PlatformError("Fensteridentität oder Fenstertitel hat sich geändert")
@@ -378,12 +380,33 @@ class WindowsPlatform:
             else "Fensterfokus nach Aktion nicht bestätigt",
         )
 
+    def _package_identity(self, window, expected):
+        if package_app_id(window.pid).casefold() == expected:
+            return True
+        if window.process_name.casefold() != "applicationframehost.exe":
+            return False
+        found = False
+        seen = {window.pid}
+
+        @self._enum_proc
+        def child(hwnd, _):
+            nonlocal found
+            pid = wintypes.DWORD()
+            self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value and pid.value not in seen and self.user32.IsWindowVisible(hwnd):
+                seen.add(pid.value)
+                found = package_app_id(pid.value).casefold() == expected
+            return not found
+
+        self.user32.EnumChildWindows(hwnd_for(window.id), child, 0)
+        return found
+
     async def _launch_application(self, context, job):
         registration = context.launch_target
 
         def matches(window):
             if "!" in registration.id:
-                return package_app_id(window.pid).casefold() == registration.id.casefold()
+                return self._package_identity(window, registration.id.casefold())
             return bool(matching_app_windows((window,), registration.name))
 
         before = {window.id for window in self.windows()}
@@ -405,11 +428,17 @@ class WindowsPlatform:
                     message=f"{registration.name} geöffnet und aktiv",
                     foreground_id=foreground.id,
                 )
-            if foreground and foreground.id != context.foreground_id:
+            pending_frame = (
+                foreground
+                and foreground.id not in before
+                and "!" in registration.id
+                and foreground.process_name.casefold() == "applicationframehost.exe"
+            )
+            if foreground and foreground.id != context.foreground_id and not pending_frame:
                 raise PlatformError(
                     "Vordergrund hat sich beim Programmstart geändert. Auftrag angehalten."
                 )
-            if not attempted:
+            if not attempted and not pending_frame:
                 launched = [
                     window
                     for window in self.windows()
@@ -417,7 +446,7 @@ class WindowsPlatform:
                 ]
                 if len(launched) == 1:
                     job.check()
-                    self.user32.SetForegroundWindow(int(launched[0].id.split(":", 1)[0], 16))
+                    self.user32.SetForegroundWindow(hwnd_for(launched[0].id))
                     attempted = True
             await asyncio.sleep(0.1)
         return ActionResult(

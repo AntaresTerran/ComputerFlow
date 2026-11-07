@@ -1,11 +1,13 @@
 import asyncio
+import json
+from types import SimpleNamespace
 
 import pytest
 
 from computerflow.app import Assistant
 from computerflow.audio.session import VoiceSession
-from computerflow.audio.wake import Detection
-from computerflow.core.config import Config, FeedbackConfig
+from computerflow.audio.wake import Detection, VoskSource
+from computerflow.core.config import Config, FeedbackConfig, TriggerConfig
 from computerflow.core.jobs import State
 
 
@@ -37,6 +39,49 @@ async def test_recording_limit_resets_toggle_trigger(desktop):
     assert session.trigger._active is False
     assert session.recording is None
     session.cancel()
+
+
+async def test_toggle_press_while_busy_does_not_consume_next_press(desktop):
+    config = Config(trigger=TriggerConfig(mode="toggle"), feedback=FeedbackConfig(mode="silent"))
+    assistant = Assistant(config, NeverCalledBackend(), desktop, lambda _: None)
+    session = VoiceSession(config, assistant)
+    session.task = asyncio.create_task(asyncio.Event().wait())
+    session.trigger._ptt(True)
+    await asyncio.sleep(0)
+    assert not session.trigger._active
+    session.task.cancel()
+    await asyncio.gather(session.task, return_exceptions=True)
+    session.trigger._ptt(True)
+    await asyncio.sleep(0)
+    assert session.recording is not None
+    session.cancel()
+
+
+def test_stop_can_be_detected_from_stable_partial_words_during_continuous_audio(monkeypatch):
+    words = [
+        {"word": "ansage", "start": 0.1, "end": 0.28, "conf": 0.95},
+        {"word": "stopp", "start": 0.7, "end": 0.9, "conf": 0.95},
+    ]
+    monkeypatch.setattr(
+        "computerflow.audio.wake.VoiceActivity", lambda mode: SimpleNamespace(voiced=lambda _: True)
+    )
+    source = VoskSource.__new__(VoskSource)
+    source.vad_mode = 2
+    source.sensitivity = 0.65
+    source.model = None
+    source._recognizer = lambda *_: SimpleNamespace(
+        SetWords=lambda _: None,
+        SetPartialWords=lambda _: None,
+        AcceptWaveform=lambda _: False,
+        PartialResult=lambda: json.dumps({"partial_result": words}),
+    )
+    source.reset()
+    assert source._detect([words[0], {**words[1], "start": 0.3}], "stop") is None
+    for offset in range(0, 48000, 1600):
+        detection = source.feed(bytes(1600), offset, "stop")
+        if detection:
+            break
+    assert detection == Detection(28800)
 
 
 async def test_manual_focus_change_during_planning_cancels_command(context, desktop):

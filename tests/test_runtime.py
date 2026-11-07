@@ -103,7 +103,8 @@ def test_unchanged_runtime_is_not_overwritten_while_server_may_be_running(tmp_pa
     assert extract_runtime(archive, tmp_path / "runtime") == executable
 
 
-def test_gpu_start_failure_uses_visible_cpu_fallback(tmp_path, monkeypatch):
+@pytest.mark.parametrize("early_exit", [False, True])
+def test_gpu_start_failure_uses_visible_cpu_fallback(tmp_path, monkeypatch, early_exit):
     from types import SimpleNamespace
 
     import computerflow.runtime.manager as module
@@ -134,9 +135,13 @@ def test_gpu_start_failure_uses_visible_cpu_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(module.sys, "platform", "win32")
     monkeypatch.setattr(runtime, "connection", lambda: None)
     monkeypatch.setattr(runtime, "_stop", lambda: True)
-    monkeypatch.setattr(
-        module.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 1)
-    )
+
+    def process(pid):
+        if early_exit and pid == 101:
+            raise module.psutil.NoSuchProcess(pid)
+        return SimpleNamespace(create_time=lambda: 1)
+
+    monkeypatch.setattr(module.psutil, "Process", process)
     monkeypatch.setattr(module.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(module.subprocess, "CREATE_NEW_PROCESS_GROUP", 0, raising=False)
 
@@ -156,7 +161,7 @@ def test_gpu_start_failure_uses_visible_cpu_fallback(tmp_path, monkeypatch):
     def launch(args, **kwargs):
         launches.append((args, kwargs))
         assert kwargs["env"]["LLAMA_API_KEY"] not in args
-        return SimpleNamespace(pid=100 + len(launches))
+        return SimpleNamespace(pid=100 + len(launches), poll=lambda: 1)
 
     def ready(state):
         attempts.append(state["acceleration"])
@@ -166,7 +171,7 @@ def test_gpu_start_failure_uses_visible_cpu_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr(module.subprocess, "Popen", launch)
     monkeypatch.setattr(runtime, "_wait_ready", ready)
     state = runtime._start()
-    assert attempts == ["vulkan", "cpu"]
+    assert attempts == (["cpu"] if early_exit else ["vulkan", "cpu"])
     assert state["acceleration"] == "cpu" and state["device"] is None
     assert "--no-mmproj-offload" in launches[1][0]
 

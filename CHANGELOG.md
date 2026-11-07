@@ -2,6 +2,13 @@
 
 ## 0.0.3 – 5. November 2026
 
+### Korrekturen aus den Code-Reviews
+
+- Fensterantworten, Tab-Kurzformen, App-Lautstärke und Mediensteuerung werden getrennt ausgewertet. Verkettete Aufträge erkennen weitere unterstützte Befehlsanfänge.
+- Dienstaufträge prüfen den ausgewählten Tab und verwenden danach einen neuen Bildausschnitt. F6 ist ab sichtbarer Vorschau verfügbar.
+- Die Spracherkennung prüft stabile Teilergebnisse für Stopp und Freigabe. Eine abgelehnte PTT-Umschaltung wird zurückgesetzt.
+- Das Abnahmeskript verwendet den aktuellen PTT-Pfad. Diagnose und Modellserverstart behandeln weitere Fehlerzustände und der CPU-Fallback greift auch bei einem sofort beendeten Vulkan-Prozess.
+
 ### Nachbesserungen vom 7. November 2026
 
 - Kurze Antworten auf Rückfragen werden im vorgesehenen Aktionstyp geprüft. Neue Aufträge starten mit eigenem Kontext.
