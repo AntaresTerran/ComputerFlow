@@ -1,5 +1,11 @@
 # Lokale Abnahme
 
+## Vollbild-Rückmeldung vom 8. November 2026
+
+- 230 automatisierte Tests einschließlich lesender Windows-Integration bestanden. Die synthetische Sprachabnahme bestand ohne Programmliste im Erkennungsprompt. Bei einem undeutlichen App-Namen prüft ein gezielter zweiter Versuch höchstens einen passenden Namen. Ein isoliertes Namensecho wird verworfen.
+- Drei transkribierte Stream-Aufträge aus der Rückmeldung führten zur Planung für das vorhandene Firefox-Vollbildfenster. Windows meldete dort keine Tabs, lieferte aber für „Nyny_x“ einen sichtbaren Link mit Position. Der automatisierte Ablauf prüft den Vorschlag für „Nini“ und die F6-Freigabe auf einem seitlichen Monitor. Der Live-Kanalwechsel bleibt ein Praxistest.
+- Auf dem angehängten Screenshot zeigte der frühere reine Bildpfad auf den Videobereich. Die zweite Bildprüfung bestätigte dort keinen lesbaren Kanalnamen. Der gefundene Link im laufenden Vollbild stammte aus Windows UI Automation. [Windows-Dokumentation zur Elementsuche](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-findall)
+
 ## Korrekturen aus den Code-Reviews vom 7. November 2026
 
 - 221 automatisierte Tests einschließlich lesender Windows-Integration bestanden. Die zusätzlichen Fälle prüfen unter anderem die F6-Freigabe während der Klickvorschau, den Dienstwechsel bei gleichbleibendem Fenstertitel mit anschließender frischer Aufnahme sowie den CPU-Fallback bei einem früh beendeten Vulkan-Prozess.
@@ -75,7 +81,7 @@ Stand: 4. November 2026; Basisabnahme vom 3. November 2026. **Experimenteller Wi
 | Modellrevision | `d508b88f08a5b4286f2d2805a6a8d69a0ff44c72` |
 | Projektor | mmproj-LFM3-Omni-2B-Q8_0.gguf |
 | Template-SHA-256 | `4e295a038af980438912483abe76a81c36b2451c87ccc1e62051529a6a0fb7f5` |
-| Prompt | Basisabnahme v2; aktueller Client v4 mit den oben beschriebenen Tab-Nachbesserungen |
+| Prompt | Basisabnahme v2; aktueller Client v5 mit den oben beschriebenen Tab- und Stream-Nachbesserungen |
 | GPU | Vulkan / AMD Radeon RX 7900 XTX; CPU-Betrieb ebenfalls real geprüft |
 | Python | 3.13.13, Installation aus `uv.lock` |
 | Modellserver | `127.0.0.1:47831`, API-Schlüssel, keine Agenttools/Web-UI/Protokollierung |

@@ -43,7 +43,7 @@ model:
   max_tokens: 512
   max_response_repairs: 1
   constrained_decoding: true # Bei nachgewiesener Backend-Inkompatibilität manuell false
-  prompt_version: v4
+  prompt_version: v5
 
 runtime:
   managed: true # Installation/Start von llama.cpp, Modell und Projektor gehören zum Projekt

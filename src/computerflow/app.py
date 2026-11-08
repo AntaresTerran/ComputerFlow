@@ -12,6 +12,7 @@ from computerflow.brain.contracts import InferenceBackend
 from computerflow.brain.desktop import (
     bind_element,
     matching_app_windows,
+    matching_stream_links,
     matching_surface_windows,
     matching_tabs,
 )
@@ -204,6 +205,8 @@ class Assistant:
             )[:12]
         if scoped_click and not request.window_id:
             windows = list({w.id: w for w in (*source_windows, *context.windows)}.values())[:12]
+        if request.window and not scoped_click:
+            source_windows = [window for window in source_windows if window in windows]
         if not windows or len(windows) > 12:
             return Ask(
                 kind="ask",
@@ -307,7 +310,21 @@ class Assistant:
             return Ask(
                 kind="ask", question="In welcher App ist der gewünschte Tab geöffnet?", reply="tab"
             ), context
-        return await self._visual_decision(request, context, ui, job)
+        link = None
+        links = getattr(self.platform, "visible_links", None)
+        if request.operation == "stream" and links:
+            candidates = matching_stream_links(request.value, await job.guard(links(target, job)))
+            if len(candidates) > 1:
+                return Ask(
+                    kind="ask",
+                    question=(
+                        f"Mehrere sichtbare Links passen zu „{request.value}“. "
+                        "Wie lautet der vollständige Kanalname?"
+                    ),
+                ), context
+            if candidates:
+                link = candidates[0]
+        return await self._visual_decision(request, context, ui, job, link=link)
 
     @staticmethod
     def _select_tab(context, ui, element):
@@ -322,7 +339,7 @@ class Assistant:
             ),
         )
 
-    async def _visual_decision(self, request, context, ui, job):
+    async def _visual_decision(self, request, context, ui, job, *, link=None):
         if not self.config.vision.enabled:
             return Ask(
                 kind="ask",
@@ -336,7 +353,7 @@ class Assistant:
         at_cursor = request.operation == "cursor"
         snapshot = (
             None
-            if at_cursor
+            if at_cursor or link
             else next(
                 (
                     screen
@@ -363,22 +380,37 @@ class Assistant:
             )
         if snapshot is None:
             snapshot = capture(context.foreground_id, at_cursor=at_cursor, ui=ui)
+        label = request.value
         if at_cursor:
             point = snapshot.crop.normalized(*snapshot.cursor)
+        elif request.operation == "stream":
+            locate = getattr(self.backend, "locate_stream", None)
+            point = None
+            if link:
+                label, rect = link
+                visible = snapshot.crop.intersect(rect)
+                if visible:
+                    point = snapshot.crop.normalized(
+                        (visible.left + visible.right - 1) // 2,
+                        (visible.top + visible.bottom - 1) // 2,
+                    )
+            elif locate:
+                found = await job.guard(locate(request.value, snapshot, job))
+                if found:
+                    point, label = found
         else:
             locate = getattr(self.backend, "locate", None)
             label = request.value
             if request.operation == "tab":
                 label = f"sichtbare Registerkarte „{request.value}“"
                 locate = getattr(self.backend, "locate_tab", locate)
-            elif request.operation == "stream":
-                label = (
-                    f"sichtbares Klickziel für den Stream „{request.value}“ auf „{request.source}“"
-                )
             point = await job.guard(locate(label, snapshot, job)) if locate else None
         if point is None:
             if request.operation == "stream":
-                question = f"In welchem Fenster ist der Stream „{request.value}“ sichtbar?"
+                question = (
+                    f"Ich finde keinen eindeutigen sichtbaren Kanal für „{request.value}“. "
+                    "Nenne den angezeigten Kanalnamen oder zeige auf den Link."
+                )
             elif request.operation == "tab":
                 question = f"Welche sichtbare Registerkarte meinst du mit „{request.value}“?"
             else:
@@ -397,7 +429,7 @@ class Assistant:
                 snapshot_id=snapshot.id,
                 x=point[0],
                 y=point[1],
-                label=request.value,
+                label=label if request.operation == "stream" else request.value,
                 at_cursor=at_cursor,
             ),
         ), context.model_copy(update={"screen": snapshot})

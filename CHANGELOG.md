@@ -2,6 +2,12 @@
 
 ## 0.0.3 – 5. November 2026
 
+### Nachbesserungen vom 8. November 2026
+
+- Stream-Aufträge trennen Kanal, Dienst und optionales Programm. Im Vollbild kann ComputerFlow einen sichtbaren Kanal-Link anhand seiner Windows-Accessibility-Daten zur Klickfreigabe anbieten.
+- Bei der reinen Bildsuche muss der Kanalname im vorgeschlagenen Bildausschnitt erneut lesbar sein. Visuelle Klicks können ihre Wirkung auch über eine Änderung des Fenstertitels prüfen.
+- Die Spracherkennung startet ohne Programmliste. Bei einem ähnlich klingenden App-Namen kann eine zweite Hörprobe gezielt einen einzelnen Namen prüfen. „Klicke auf … Tab“ verwendet die Tab-Auswahl.
+
 ### Korrekturen aus den Code-Reviews
 
 - Fensterantworten, Tab-Kurzformen, App-Lautstärke und Mediensteuerung werden getrennt ausgewertet. Verkettete Aufträge erkennen weitere unterstützte Befehlsanfänge.

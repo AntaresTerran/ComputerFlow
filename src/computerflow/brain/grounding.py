@@ -31,6 +31,13 @@ class TabIntent(StrictModel):
     window: str | None = Field(min_length=1, max_length=120)
 
 
+class StreamIntent(StrictModel):
+    type: Literal["select_stream"]
+    target: str = Field(min_length=1, max_length=150)
+    source: str = Field(min_length=1, max_length=80)
+    window: str | None = Field(min_length=1, max_length=120)
+
+
 class VolumeIntent(StrictModel):
     type: Literal["set_volume"]
     level: int = Field(ge=0, le=100)
@@ -45,7 +52,8 @@ class MediaIntent(StrictModel):
 class IntentAct(StrictModel):
     kind: Literal["act"]
     action: Annotated[
-        FocusIntent | TabIntent | VolumeIntent | MediaIntent, Field(discriminator="type")
+        FocusIntent | TabIntent | StreamIntent | VolumeIntent | MediaIntent,
+        Field(discriminator="type"),
     ]
 
 
@@ -100,17 +108,38 @@ def ground(intent: Intent, context: DesktopContext, command: str):
     if not isinstance(intent, IntentAct):
         return intent
     action = intent.action
-    if isinstance(action, TabIntent):
+    if isinstance(action, (TabIntent, StreamIntent)):
         spoken = f" {name_words(command)} "
         names = [action.target, action.window] if action.window else [action.target]
+        stream = isinstance(action, StreamIntent)
+        if stream:
+            names.append(action.source)
+            source = name_words(action.source)
+            target = name_words(action.target)
+            if not (
+                f" {source} stream " in spoken or f" stream von {source} " in spoken
+            ) or not re.search(
+                rf"\b(?:wechsel\w*|wechsle)\b.*\b(?:auf|of|zu) {re.escape(target)} ", spoken
+            ):
+                return Ask(
+                    kind="ask", question="Nenne den gewünschten Kanal und den Streaming-Dienst."
+                )
         if any(not name_words(name) or f" {name_words(name)} " not in spoken for name in names):
+            if stream:
+                return Ask(
+                    kind="ask", question="Nenne den gewünschten Kanal und den Streaming-Dienst."
+                )
             return Ask(
                 kind="ask",
                 question="Wie heißt die gewünschte Registerkarte im Fenster?",
                 reply="tab",
             )
         return InspectUI(
-            kind="inspect_ui", operation="tab", value=action.target, window=action.window
+            kind="inspect_ui",
+            operation="stream" if stream else "tab",
+            value=action.target,
+            window=action.window,
+            source=action.source if stream else None,
         )
     requested_target = getattr(action, "target", None)
     if requested_target and normalized_name(requested_target) not in normalized_name(command):

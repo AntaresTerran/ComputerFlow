@@ -214,6 +214,36 @@ class WindowsUIA:
                 elements.append(element)
         return UIContext(uuid4().hex, window.id, time.monotonic(), tuple(elements), focus)
 
+    def visible_links(self, hwnd, window, rect, job):
+        root = self.client.ElementFromHandle(hwnd)
+        condition = self.client.CreatePropertyCondition(30003, 50005)  # ControlType, Hyperlink.
+        items = root.FindAll(4, condition)  # Descendants of this window.
+        if items.Length > 256:
+            return ()
+        deadline = time.monotonic() + 1
+        links = {}
+        for index in range(items.Length):
+            job.check()
+            if time.monotonic() >= deadline:
+                return ()
+            item = items.GetElement(index)
+            try:
+                if (
+                    item.CurrentProcessId != window.pid
+                    or not item.CurrentIsEnabled
+                    or item.CurrentIsOffscreen
+                    or item.CurrentIsPassword
+                ):
+                    continue
+                label = (item.CurrentName or "").strip()[:150]
+                b = item.CurrentBoundingRectangle
+                visible = rect.intersect(Rect(b.left, b.top, b.right, b.bottom))
+                if label and visible:
+                    links[(label, visible)] = None
+            except self._com_errors:
+                continue
+        return tuple(links)
+
     def resolve(self, hwnd, window, rect, expected, job, *, focused=False):
         root = self.client.ElementFromHandle(hwnd)
         item = self.focused(root, window.pid)

@@ -123,6 +123,9 @@ async def test_service_tab_selection_continues_with_unchanged_window_title(
         async def locate(self, label, snapshot, job):
             return (500, 400)
 
+        async def locate_stream(self, label, snapshot, job):
+            return (500, 400), label
+
     desktop.inspect_tabs = inspect_tabs
     desktop.inspect_ui = inspect_ui
     fresh = []
@@ -159,6 +162,58 @@ def test_named_tab_and_stream_are_not_window_names(context):
     stream = parse_desktop("Wechsle den Twitch-Stream auf Harmony.", context)
     assert isinstance(stream, InspectUI)
     assert (stream.operation, stream.source, stream.value) == ("stream", "Twitch", "Harmony")
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Jutta wechselt den Twitch-Stream auf Nini.",
+        "Der Twitch-Stream läuft im Firefox-Browser als Tab. Wechselboard of Nini.",
+        "Der Twitch-Stream läuft im Firefox-Browser. Als Tab wechsle dort auf Nini.",
+    ],
+)
+async def test_fullscreen_stream_uses_visible_link_without_a_tab_bar(context, desktop, phrase):
+    window = Window(
+        id=context.foreground_id,
+        title="Videoseite – Twitch – Browser",
+        pid=1,
+        application="Firefox",
+        process_name="firefox.exe",
+    )
+    context = context.model_copy(update={"windows": (window,)})
+    crop = Rect(-2560, 0, 0, 1440)
+    link = Rect(-2550, 225, -2330, 270)
+    shown = "Nyny_x DJs Live"
+
+    async def inspect(window_id, job):
+        return UIContext("tabs", window_id, time.monotonic())
+
+    async def links(window_id, job):
+        assert window_id == window.id
+        return ((shown, link),)
+
+    desktop.inspect_tabs = inspect
+    desktop.visible_links = links
+    desktop.capture = lambda *_, **__: ScreenSnapshot(
+        "full", window.id, "left", crop, crop, (1280, 720), (-1200, 0), time.monotonic(), b"test"
+    )
+    assistant = Assistant(Config(), None, desktop, lambda _: None)
+    request = parse_desktop(phrase, context)
+    assert (request.operation, request.source, request.value) == ("stream", "Twitch", "Nini")
+    decision, bound = await assistant._ui_decision(request, context, Job(5))
+    assert isinstance(decision.action, VisualClick) and decision.action.label == shown
+    assert link.contains(*crop.point(decision.action.x, decision.action.y))
+    assert assistant.executor.needs_confirmation(decision.action, bound)
+    assert not desktop.calls
+
+
+def test_clicking_a_named_tab_uses_the_tab_path(context):
+    decision = parse_desktop("Klicke in Firefox auf den Home Assistant Tab.", context)
+    assert (decision.operation, decision.window, decision.value) == (
+        "tab",
+        "Firefox",
+        "Home Assistant",
+    )
 
 
 @pytest.mark.parametrize(
@@ -246,10 +301,7 @@ async def test_any_apps_registered_name_is_bound_before_launch(context, desktop)
     ("command", "label"),
     [
         ("Wechsle in Anderes Programm auf den Tab Projekte", "sichtbare Registerkarte „Projekte“"),
-        (
-            "Wechsle den Twitch-Stream auf Harmony",
-            "sichtbares Klickziel für den Stream „Harmony“ auf „Twitch“",
-        ),
+        ("Wechsle den Twitch-Stream auf Harmony", "Harmony"),
     ],
 )
 async def test_generic_target_uses_visible_window_and_image_if_no_accessibility_match(
@@ -274,6 +326,9 @@ async def test_generic_target_uses_visible_window_and_image_if_no_accessibility_
         async def locate(self, label, snapshot, job):
             observed.append((label, snapshot.id))
             return (300, 200)
+
+        async def locate_stream(self, label, snapshot, job):
+            return await self.locate(label, snapshot, job), label
 
     def capture(window_id, *, at_cursor, ui):
         assert window_id == window.id and not at_cursor

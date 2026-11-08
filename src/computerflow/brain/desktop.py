@@ -5,7 +5,6 @@ import unicodedata
 
 from computerflow.brain.commands import SWITCH_VERB, command_body
 from computerflow.brain.grounding import (
-    app_name_prefix,
     matching_named,
     name_words,
     normalized_name,
@@ -66,6 +65,15 @@ def has_tab_request(command: str) -> bool:
             command_body(command),
             re.I,
         )
+    )
+
+
+def has_stream_request(command: str) -> bool:
+    return bool(
+        re.search(r"\bstream\b", command, re.I)
+        and re.search(r"\b(?:wechsel\w*|wechsle)\b", command, re.I)
+        and re.search(r"\b(?:auf|of|zu)\s+\w", command, re.I)
+        and not re.search(r"\b(?:nicht|kein\w*|niemals)\b", command, re.I)
     )
 
 
@@ -203,12 +211,25 @@ def parse_desktop(command, context):
                 window=window,
             )
     stream = re.fullmatch(
-        rf"{SWITCH_VERB}\s+(?:den\s+)?(.{{1,80}}?)[- ]stream\s+(?:auf|zu)\s+(.{{1,150}})",
+        rf"(?:[\w-]+\s+(?=wechselt\s))?{SWITCH_VERB}\s+(?:den\s+)?"
+        r"(?P<source>.{1,80}?)[- ]stream\s+(?:auf|of|zu)\s+(?P<title>.{1,150})",
+        text,
+        re.I,
+    ) or re.fullmatch(
+        r"(?:der\s+)?(?P<source>.{1,80}?)[- ]stream\s+läuft\s+(?:im|in|bei)\s+"
+        r"(?P<window>.{1,120}?)(?:\s+als tab)?[.!?]\s+(?:als tab\s+)?"
+        r"(?:wechsel\w*|wechsle)\s+(?:dort\s+)?(?:auf|of|zu)\s+(?P<title>.{1,150})",
         text,
         re.I,
     )
-    if stream:
-        return InspectUI(kind="inspect_ui", operation="stream", value=stream[2], source=stream[1])
+    if stream and has_stream_request(text):
+        return InspectUI(
+            kind="inspect_ui",
+            operation="stream",
+            value=stream["title"],
+            source=stream["source"],
+            window=stream.groupdict().get("window"),
+        )
     launch = re.fullmatch(r"(?:öffne|starte)\s+(?:(?:den|das|die)\s+)?(.{1,150})", text, re.I)
     if (
         launch
@@ -238,6 +259,13 @@ def parse_desktop(command, context):
     )
     if click:
         label = re.sub(r"^(?:den|die|das)\s+", "", click["label"], flags=re.I)
+        tab = re.fullmatch(rf"{TAB_NAME}\s+(.+)|(.+?)[- ]{TAB_NAME}", label, re.I)
+        if tab:
+            title = (tab[1] or tab[2]).strip('"„“')
+            if 1 <= len(title) <= 150 and safe_text(title):
+                return InspectUI(
+                    kind="inspect_ui", operation="tab", value=title, window=click["window"]
+                )
         label = re.sub(
             r"^(?:schaltfläche|button|registerkarte|menüpunkt)\s+", "", label, flags=re.I
         )
@@ -297,10 +325,13 @@ def matching_app_windows(windows, name):
             *window.app_aliases,
         )
 
-    exact = [window for window in windows if target in {normalized_name(n) for n in labels(window)}]
-    return exact or [
-        window for window in windows if any(app_name_prefix(target, n) for n in labels(window))
-    ]
+    matches = matching_named(windows, name, labels)
+    if matches:
+        return matches
+    plain = re.sub(
+        r"^(?:browser|app|programm)\s+|[- ](?:browser|app|programm)$", "", name, flags=re.I
+    )
+    return matching_named(windows, plain, labels) if plain != name else []
 
 
 def named_tab_reply(text, context):
@@ -328,6 +359,27 @@ def matching_surface_windows(windows, name):
     apps = matching_app_windows(windows, name)
     key = name_words(name)
     return [w for w in windows if w in apps or (key and f" {key} " in f" {name_words(w.title)} ")]
+
+
+def matching_stream_links(value, links):
+    requested = name_words(value)
+    if not requested:
+        return []
+    exact = [(label, rect) for label, rect in links if name_words(label) == requested]
+    if exact:
+        return exact
+    prefix = [
+        (label, rect) for label, rect in links if name_words(label).startswith(requested + " ")
+    ]
+    if prefix or len(requested) < 4 or " " in requested:
+        return prefix
+    # A pronounced handle may use y where German transcription writes i.
+    sound = requested.replace("y", "i")
+    return [
+        (label, rect)
+        for label, rect in links
+        if name_words(label).split() and name_words(label).split()[0].replace("y", "i") == sound
+    ]
 
 
 def matching_tabs(request: InspectUI, candidates):

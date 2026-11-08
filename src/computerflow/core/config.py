@@ -86,7 +86,7 @@ class ModelConfig(StrictModel):
     max_tokens: int = Field(default=512, ge=64, le=2048)
     max_response_repairs: int = Field(default=1, ge=0, le=1)
     constrained_decoding: bool = True
-    prompt_version: Literal["v4"] = "v4"
+    prompt_version: Literal["v5"] = "v5"
 
     @field_validator("endpoint")
     @classmethod
@@ -217,8 +217,8 @@ def load_config(path: Path | None = None) -> Config:
             raise ComputerFlowError("Konfigurationsdatei ist größer als 64 KiB")
         raw = yaml.load(selected.read_text(encoding="utf-8"), Loader=ConfigLoader)
         if isinstance(raw, dict) and isinstance(raw.get("model"), dict):
-            if raw["model"].get("prompt_version") in ("v2", "v3"):
-                raw["model"]["prompt_version"] = "v4"
+            if raw["model"].get("prompt_version") in ("v2", "v3", "v4"):
+                raw["model"]["prompt_version"] = "v5"
         return Config.model_validate(raw)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ComputerFlowError("Konfiguration konnte nicht gelesen werden") from exc

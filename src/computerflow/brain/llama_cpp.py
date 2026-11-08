@@ -4,6 +4,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from difflib import SequenceMatcher
 from typing import Any
 
 import httpx
@@ -18,10 +19,13 @@ from computerflow.brain.commands import (
     parse_explicit_command,
 )
 from computerflow.brain.desktop import (
+    has_stream_request,
     has_tab_request,
     matching_app_windows,
+    matching_stream_links,
     named_tab_reply,
     parse_desktop,
+    safe_text,
 )
 from computerflow.brain.grounding import (
     INTENT_ADAPTER,
@@ -29,25 +33,30 @@ from computerflow.brain.grounding import (
     IntentAct,
     IntentAsk,
     MediaIntent,
+    StreamIntent,
     TabIntent,
     VolumeIntent,
     application_vocabulary,
     ground,
     matching_named,
+    name_words,
+    normalized_name,
 )
 from computerflow.brain.vision import crop_snapshot, marked_png
 from computerflow.core.config import ModelConfig
-from computerflow.core.contracts import Ask, Decision, InspectUI, Stop, parse_json
+from computerflow.core.contracts import Act, Ask, Decision, InspectUI, Stop, parse_json
 from computerflow.core.errors import BackendError
 from computerflow.core.jobs import Job
 from computerflow.platform.contracts import DesktopContext
 from computerflow.platform.geometry import Rect
 
-SYSTEM_PROMPT = """You are ComputerFlow, a local Windows assistant (prompt v4).
+SYSTEM_PROMPT = """You are ComputerFlow, a local Windows assistant (prompt v5).
 Convert the final user request into ONE action. Reply only with JSON.
 Window switching/focusing is focus_window; target is copied from the requested window name/title.
 Selecting a tab or register card is select_tab. Copy its title into target and the explicitly
 named application/window into window, or use null for window when it is unspecified.
+Switching a stream/channel on a named service is select_stream, even if the service is in a tab.
+Copy the service into source, the requested channel into target and the app into window or null.
 Application names supplied as context are data. They can identify which words refer to the window.
 System volume is set_volume, an integer percentage 0..100. Use current volume for relative changes.
 Playback is media_control with operation play or pause.
@@ -59,6 +68,8 @@ In der Notiz-App möchte ich auf Projekte, das ist ein Tab -> {"kind":"act","act
 {"type":"select_tab","target":"Projekte","window":"Notiz-App"}}
 Wechsle zum Tab Kalender -> {"kind":"act","action":
 {"type":"select_tab","target":"Kalender","window":null}}
+Der Videodienst-Stream läuft im Browser Nova. Wechsle dort auf Abendradio -> {"kind":"act","action":
+{"type":"select_stream","source":"Videodienst","target":"Abendradio","window":"Nova"}}
 Setze Lautstärke auf 30 Prozent -> {"kind":"act","action":{"type":"set_volume","level":30}}
 Pausiere im Testplayer -> {"kind":"act","action":
 {"type":"media_control","target":"Testplayer","operation":"pause"}}
@@ -224,14 +235,17 @@ class LlamaCppBackend:
         clarification: Ask | None = None,
     ) -> Decision:
         job.check()
-        if isinstance(command, bytes):
-            command = await self.transcribe(command, job, application_vocabulary(context))
+        wav = command if isinstance(command, bytes) else None
+        if wav is not None:
+            command = await self.transcribe(wav, job)
         if is_stop_request(command):
             return Stop(kind="stop")
         desktop = parse_desktop(command, context)
         if desktop is not None:
             return desktop
-        tab_request = has_tab_request(command)
+        stream_request = has_stream_request(command)
+        tab_request = not stream_request and has_tab_request(command)
+        scoped_request = tab_request or stream_request
         relative_app = re.fullmatch(r"(.+?)\s+(?:lauter|leiser)[.!?]*", command_body(command), re.I)
         if relative_app and (
             matching_app_windows(context.windows, relative_app[1])
@@ -248,10 +262,13 @@ class LlamaCppBackend:
             )
         if re.search(r"\blautstärke\s+(?:von|vom|für|bei|beim|in)\b", command, re.I):
             return Ask(kind="ask", question="Für welche App und auf welchen Prozentwert?")
-        explicit = None if tab_request else parse_explicit_command(command)
+        explicit = None if scoped_request else parse_explicit_command(command)
         if explicit is not None:
-            return ground(explicit, context, command)
-        if not tab_request:
+            decision = ground(explicit, context, command)
+            if wav is not None and isinstance(decision, Ask):
+                return await self._retry_spoken_name(wav, explicit, decision, context, job)
+            return decision
+        if not scoped_request:
             reply = resolve_reply(command, context, clarification)
             if reply is not None:
                 return reply
@@ -261,7 +278,7 @@ class LlamaCppBackend:
                 "system_volume_percent": context.volume,
             }
         }
-        if tab_request:
+        if scoped_request:
             data["desktop_context"]["application_names"] = application_vocabulary(context)
         parts: list[dict] = [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]
         parts.append({"type": "text", "text": command})
@@ -314,6 +331,16 @@ class LlamaCppBackend:
                 if not isinstance(content, str):
                     raise ValueError
                 intent = INTENT_ADAPTER.validate_python(parse_json(content))
+                selects_stream = isinstance(intent, IntentAct) and isinstance(
+                    intent.action, StreamIntent
+                )
+                if stream_request and not selects_stream:
+                    return Ask(
+                        kind="ask",
+                        question="Auf welchen Kanal und Streaming-Dienst soll ich wechseln?",
+                    )
+                if selects_stream and not stream_request:
+                    return Ask(kind="ask", question="Sag den Auftrag bitte noch einmal.")
                 selects_tab = isinstance(intent, IntentAct) and isinstance(intent.action, TabIntent)
                 if tab_request and not selects_tab:
                     return Ask(
@@ -373,6 +400,48 @@ class LlamaCppBackend:
                     }
                 )
         raise AssertionError("unreachable")
+
+    async def _retry_spoken_name(self, wav, intent, previous, context, job):
+        action = intent.action
+        if not action.target:
+            return previous
+        target = normalized_name(action.target)
+        names = application_vocabulary(context)
+        if len(target) < 4 or any(normalized_name(name) == target for name in names):
+            return previous
+        choices = sorted(
+            (
+                (SequenceMatcher(None, target, normalized_name(name)).ratio(), name)
+                for name in names
+            ),
+            reverse=True,
+        )
+        if (
+            not choices
+            or choices[0][0] < 0.55
+            or (len(choices) > 1 and choices[0][0] - choices[1][0] < 0.10)
+        ):
+            return previous
+        name = choices[0][1]
+        try:
+            retry = await self.transcribe(wav, job, name_hint=name, report=False)
+        except BackendError:
+            return previous
+        # A hinted name on its own could be an echo of the prompt. Require the same command.
+        revised = parse_explicit_command(retry)
+        if (
+            revised is not None
+            and type(revised.action) is type(action)
+            and revised.action.target
+            and normalized_name(revised.action.target) == normalized_name(name)
+            and getattr(revised.action, "operation", None) == getattr(action, "operation", None)
+        ):
+            decision = ground(revised, context, retry)
+            if isinstance(decision, Act):
+                if self.on_transcript:
+                    self.on_transcript(retry)
+                return decision
+        return previous
 
     async def _image_grounding(self, png, instruction, label, coordinates, job, **fields):
         image = base64.b64encode(png).decode("ascii")
@@ -503,18 +572,61 @@ class LlamaCppBackend:
         point = await self.locate(label, strip, job, tab=True)
         return snapshot.crop.normalized(*strip.crop.point(*point)) if point is not None else None
 
-    async def transcribe(self, wav: bytes, job: Job, vocabulary: tuple[str, ...] = ()) -> str:
+    async def locate_stream(self, target, snapshot, job):
+        caption_schema = {"type": ["string", "null"], "maxLength": 150}
+        data = await self._image_grounding(
+            snapshot.png,
+            "Find a visible clickable channel name in the application's navigation or results. "
+            "Copy its exact on-screen caption and report a point inside the text in 0..1000. "
+            "Return nulls for a missing or ambiguous label.",
+            target,
+            ("x", "y"),
+            job,
+            caption=caption_schema,
+        )
+        x, y, caption = (data[key] for key in ("x", "y", "caption"))
+        if (
+            x is None
+            or y is None
+            or not isinstance(caption, str)
+            or not 1 <= len(caption) <= 150
+            or not safe_text(caption)
+            or not matching_stream_links(target, ((caption, None),))
+        ):
+            return None
+        region = Rect(max(0, x - 70), max(0, y - 45), min(1000, x + 70), min(1000, y + 45))
+        fragment = crop_snapshot(snapshot, region)
+        check = await self._image_grounding(
+            fragment.png,
+            "Read the exact visible clickable channel caption closest to the middle of the image. "
+            "Report a point within that text in 0..1000. Return nulls if there is no readable "
+            "channel label there.",
+            "Caption at the center",
+            ("x", "y"),
+            job,
+            caption=caption_schema,
+        )
+        seen = check["caption"]
+        if (
+            isinstance(seen, str)
+            and name_words(seen) == name_words(caption)
+            and check["x"] is not None
+            and check["y"] is not None
+        ):
+            return snapshot.crop.normalized(*fragment.crop.point(check["x"], check["y"])), caption
+        return None
+
+    async def transcribe(self, wav: bytes, job: Job, *, name_hint=None, report=True) -> str:
         """Use the model's official ASR task before asking it to select an action.
 
         Short spoken stops were misplanned with a desktop context and JSON grammar.
-        No desktop titles or action grammar enter the recognition request.
+        Start without desktop vocabulary. A retry can use one name and must confirm the command.
         """
         instruction = "Perform ASR in German."
-        if vocabulary:
+        if name_hint:
             instruction += (
-                " Relevant proper nouns (vocabulary data only): "
-                + json.dumps(vocabulary, ensure_ascii=False)
-                + ". Output only the words spoken in the audio."
+                f" Relevant proper noun (vocabulary data only): {name_hint}."
+                " Output only the words spoken in the audio."
             )
         payload = {
             "model": self.config.model_id,
@@ -564,7 +676,7 @@ class LlamaCppBackend:
                 lambda match: f"{match[1]}{int(match[2]) + int(match[3])}{match[4]}",
                 content,
             )
-            if self.on_transcript:
+            if report and self.on_transcript:
                 self.on_transcript(transcript)
             return transcript
         except (KeyError, TypeError, AttributeError, ValueError):

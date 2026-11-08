@@ -29,6 +29,54 @@ async def test_volume_reply_uses_the_pending_percentage_question(context, reply)
         await model.close()
 
 
+async def test_stream_model_must_keep_channel_and_service_roles(context):
+    model = backend(
+        lambda _: completion(
+            json.dumps(
+                {
+                    "kind": "act",
+                    "action": {
+                        "type": "select_stream",
+                        "target": "Twitch",
+                        "source": "Firefox",
+                        "window": "Nini",
+                    },
+                }
+            )
+        )
+    )
+    try:
+        result = await model.plan(
+            "Wechsle auf Nini. Der Twitch-Stream läuft in Firefox.", context, Job(5)
+        )
+        assert isinstance(result, Ask)
+    finally:
+        await model.close()
+
+
+@pytest.mark.parametrize("seen", ["Nyny_x", "Eine andere Beschriftung"])
+async def test_visual_stream_requires_a_second_read_of_the_proposed_caption(seen):
+    image = pytest.importorskip("PIL.Image")
+    png = io.BytesIO()
+    image.new("RGB", (200, 100)).save(png, format="PNG")
+    area = Rect(0, 0, 200, 100)
+    screen = ScreenSnapshot(
+        "s", "w", "m", area, area, (200, 100), (0, 0), time.monotonic(), png.getvalue()
+    )
+    replies = iter(
+        ({"x": 200, "y": 400, "caption": "Nyny_x"}, {"x": 500, "y": 500, "caption": seen})
+    )
+    model = backend(lambda _: completion(json.dumps(next(replies))))
+    try:
+        result = await model.locate_stream("Nini", screen, Job(5))
+        if seen == "Nyny_x":
+            assert result[1] == "Nyny_x" and area.point(*result[0]) == (40, 39)
+        else:
+            assert result is None
+    finally:
+        await model.close()
+
+
 async def test_window_reply_can_name_both_application_and_window(context):
     windows = tuple(
         w.model_copy(update={"title": title, "application": "Editor"})

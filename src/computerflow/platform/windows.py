@@ -96,6 +96,9 @@ class WindowsPlatform:
     async def inspect_tabs(self, window_id, job):
         return await self.ui.inspect_tabs(window_id, job)
 
+    async def visible_links(self, window_id, job):
+        return await self.ui.visible_links(window_id, job)
+
     @property
     def apps(self):
         if self._apps is None:

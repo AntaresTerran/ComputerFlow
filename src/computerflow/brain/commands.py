@@ -24,7 +24,7 @@ def parse_explicit_command(command: str):
         return None
     focus = re.fullmatch(
         rf"(?:{SWITCH_VERB}|fokussiere|aktiviere|zeige)\s+(?:bitte\s+)?"
-        r"(?:(?:zu|zum|zur|auf|in)\s+)?(?:(?:das|die|den|der|dem)\s+)?"
+        r"(?:(?:zu|zum|zur|auf|of|in)\s+)?(?:(?:das|die|den|der|dem)\s+)?"
         r"(?:(?:fenster|app|anwendung|programm)\s+(?:von\s+)?)?(?P<target>.+)",
         text,
         re.I,

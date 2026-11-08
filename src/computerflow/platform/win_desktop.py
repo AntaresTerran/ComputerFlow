@@ -115,6 +115,17 @@ class WindowsDesktopUI:
                 "Windows stellt die Registerkarten dieses Fensters nicht bereit"
             ) from exc
 
+    async def visible_links(self, window_id, job):
+        hwnd, window, _ = self.target(window_id)
+        try:
+            links = self.uia.visible_links(hwnd, window, self.screen.client_rect(hwnd), job)
+        except ComputerFlowError:
+            raise
+        except Exception:
+            return ()
+        self.target(window_id)
+        return links
+
     def _check_capture(self, crop):
         platform = self.platform
         blocked = False
@@ -442,18 +453,25 @@ class WindowsDesktopUI:
         if self.screen.cursor() != point or self.screen.at(point) != hwnd:
             raise PlatformError("Maus oder Klickziel wurde vor der Ausführung übernommen")
         self._check_point_surface(hwnd, point)
-        self.target(action.window_id)
+        _, window, _ = self.target(action.window_id)
         job.check()
         job.executed.append(action.type)
         self.input.click()
+
+        def changed():
+            current = self.platform._window(hwnd)
+            return bool(
+                current and current.id == window.id and current.title != window.title
+            ) or self._changed_at(local, fresh)
+
         verified = await self._verify(
             job,
             action.window_id,
-            lambda: self._changed_at(local, fresh),
+            changed,
         )
         return ActionResult(
             verified=verified,
-            message="Klick gesendet und sichtbare Änderung am Ziel geprüft"
+            message="Klick gesendet und Änderung am Ziel oder Fenstertitel geprüft"
             if verified
             else "Klick gesendet. Eine Änderung am Ziel konnte nicht geprüft werden.",
         )
