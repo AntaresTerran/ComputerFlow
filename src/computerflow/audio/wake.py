@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from computerflow.core.config import Config, program_root
+from computerflow.core.config import Config, models_root, program_root
 from computerflow.core.errors import ComputerFlowError
 from computerflow.runtime.artifacts import (
     SPEAKER_MODEL,
@@ -32,7 +32,7 @@ def model_path(config: Config, *, speaker: bool = False) -> Path:
         if not model.is_relative_to(root):
             raise ComputerFlowError("Wake-Word-Modell muss im ComputerFlow-Ordner liegen")
         return model
-    return runtime_root(config) / "models" / Path(artifact.name).stem
+    return models_root(config) / Path(artifact.name).stem
 
 
 def audio_model_ready(config: Config, *, speaker: bool = False) -> bool:
@@ -68,7 +68,7 @@ def install_audio(config: Config, progress: Callable[[str], None], *, speaker=Fa
                 )
             artifact = SPEAKER_MODEL if use_speaker else WAKE_MODEL
             archive = download(artifact, root / "downloads", progress)
-            extract_verified_zip(archive, root / "models")
+            extract_verified_zip(archive, models_root(config))
             marker = model_path(config, speaker=use_speaker) / ".verified"
             marker.write_text(artifact.sha256, encoding="ascii")
 

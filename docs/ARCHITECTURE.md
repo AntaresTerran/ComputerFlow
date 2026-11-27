@@ -1,4 +1,4 @@
-# Implementierungsstand 0.0.3
+# Implementierungsstand 0.0.4
 
 Die verbindliche Zielarchitektur steht in [AGENT_SPEC.md](../AGENT_SPEC.md). Dieses Dokument beschreibt ausschließlich den vorhandenen Code.
 
@@ -32,7 +32,13 @@ Der optionale `audio.speaker.SpeakerVerifier` vergleicht einen Wake-Auftrag mit 
 
 ## Grenzen und Lebensdauer
 
-Die Konsole ist die minimale Oberfläche. Der Sitzungsverlauf umfasst höchstens 20 Ergebnisse im RAM. Eine offene Rückfrage wird einmalig und höchstens 60 Sekunden an den nächsten Auftrag weitergegeben. Es gibt noch kein allgemeines Folgeauftragsgedächtnis. Audio und Backendpayloads werden nicht in den Verlauf übernommen. Es wird kein Webserver oder Tray gestartet und kein dauerhaftes Debug-/Aufnahmeverzeichnis angelegt.
+Die Konsole wird durch das lokale Web-Panel (`panel.server.PanelServer`) und das native Windows-System-Tray (`panel.tray.WindowsTray`) ergänzt. Das Panel bindet ausschließlich eine numerische Loopback-Adresse (Standard `127.0.0.1:47832`), prüft `Host`- und `Origin`-Header, lehnt Authentifizierungsdaten in URLs ab, setzt ein `HttpOnly; SameSite=Strict`-Sitzungscookie und verlangt für Zustandsänderungen ein CSRF-Token. Browser-Starts übergeben ein einmaliges kurzlebiges Handoff-Token über eine lokale temporäre Auto-POST-Seite (`.computerflow/temp/panel-open.tmp.html`), sodass kein Geheimnis in URLs erscheint.
+
+`panel.setup_service` führt Mikrofon-/Pegeltests ausschließlich im RAM durch, prüft Berechtigungen und vorhandene SHA-256-verifizierte Artefakte und startet Downloads über `SetupJobManager` mit Live-Fortschritt über WebSocket (`/ws`). `runtime.manager.hardware_recommendation` ermittelt anhand erkannter Vulkan-Geräte und des Systemspeichers die empfohlene Beschleunigung/Quantisierung, übernimmt manuelle Übersteuerungen und weist einen aktiven CPU-Fallback sichtbar aus.
+
+`core.profiles` verwaltet benannte Geräteprofile und relative Speicherpfade (`paths.model_dir`, `paths.profile_dir`) innerhalb des Programmordners. Exporte schließen DPAPI-Geheimnisse, Server-Schlüssel und Stimmprofile ausdrücklich aus (`wake.verify_speaker = false`). Der Import prüft die Datei per `ConfigLoader`, liefert eine Vorschau und ordnet fehlende Mikrofone, Vulkan-GPUs, Monitore oder unzulässige Pfade sicher neu zu.
+
+`core.storage.SessionStore` führt den Sitzungsverlauf im RAM. Dauerhafter Verlauf (`history/history.jsonl`, ohne Audio) und die Debug-Snapshot-/Zielinspektion (`debug/snapshots/`) bleiben standardmäßig deaktiviert (`privacy.persistent_history`, `privacy.debug_snapshots`) und werden bei Aktivierung automatisch nach Aufbewahrungsdauer, Anzahl und Speichergröße begrenzt sowie auf Wunsch gelöscht.
 
 `runtime.artifacts` legt Laufzeitbuild, Modellrevision, Downloads, Dateigrößen und SHA-256 fest. Fortsetzbare Downloads werden erst nach Integritätsprüfung an ihren endgültigen Namen verschoben. Die ZIP-Installation prüft Pfade und überschreibt keine unveränderten, eventuell bereits laufenden Binärdateien. `config.yaml` liegt im Programmordner. Gewichte, Laufzeit, Geräteprofil, Cache und temporäre Dateien liegen standardmäßig in `.computerflow/` und werden von Git ignoriert. Das Installationsprofil speichert relative Pfade zu seinen Dateien.
 

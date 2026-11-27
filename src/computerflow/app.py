@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import logging
 import time
 import traceback
@@ -34,6 +35,7 @@ from computerflow.core.contracts import (
 )
 from computerflow.core.errors import Cancelled, ComputerFlowError, PlatformError
 from computerflow.core.jobs import Job, State
+from computerflow.core.storage import SessionStore
 from computerflow.platform.contracts import DesktopPlatform
 
 
@@ -62,18 +64,58 @@ class Assistant:
         backend: InferenceBackend,
         platform: DesktopPlatform,
         status: Callable[[str], None] = print,
+        store: SessionStore | None = None,
+        on_event: Callable[[dict], None] | None = None,
     ):
         self.config = config
         self.backend = backend
         self.platform = platform
         self.executor = Executor(platform, config.execution)
         self.status = status
+        self.store = store
+        self.on_event = on_event
         self.current: Job | None = None
         self.history: deque[HistoryEntry] = deque(maxlen=20)
         self._clarification: tuple[Ask, float] | None = None
         self._confirmation: Confirmation | None = None
+        self._confirmation_info: dict | None = None
         self._confirm_event = asyncio.Event()
         self.confirmation_started = 0.0
+        self._last_transcript: str | None = None
+        self._last_snapshot = None
+        self._last_target_point: tuple[int, int] | None = None
+        self._last_target_label: str | None = None
+        self._last_action_type: str | None = None
+
+    def _emit(self, event_type: str, **payload) -> None:
+        if self.on_event:
+            self.on_event({"type": event_type, **payload})
+
+    def update_config(self, config: Config) -> None:
+        self.config = config
+        self.executor.config = config.execution
+        if hasattr(self.platform, "ui") and hasattr(self.platform.ui, "config"):
+            self.platform.ui.config = config.vision
+        if self.store is not None:
+            self.store.update_config(config)
+        self._emit("config_updated")
+
+    def note_transcript(self, text: str) -> None:
+        self._last_transcript = text
+
+    def pending_confirmation_info(self) -> dict | None:
+        if self._confirmation is None or self._confirmation_info is None:
+            return None
+        remaining = max(0.0, round(self._confirmation.expires_at - time.monotonic(), 1))
+        return self._confirmation_info | {"expires_in_seconds": remaining}
+
+    def confirm_token(self, token: str) -> bool:
+        if not token or self._confirmation is None:
+            return False
+        if not hmac.compare_digest(self._confirmation.token, token):
+            return False
+        self.confirm()
+        return True
 
     async def _watch_context(self, context, job: Job) -> None:
         while job.state in {State.PLANNING, State.WAITING}:
@@ -88,7 +130,9 @@ class Assistant:
             self.current.cancel()
         self.executor.clear_confirmation()
         self._confirmation = None
+        self._confirmation_info = None
         self._clarification = None
+        self._emit("confirmation_cleared")
         self.status("Abbruch angefordert. Bereits gesendete Systemaktionen bleiben möglich.")
 
     def confirm(self) -> None:
@@ -552,6 +596,13 @@ class Assistant:
             confirmation = self.executor.request_confirmation(action, context, job)
             self._confirmation = confirmation
             self.confirmation_started = time.perf_counter()
+            self._confirmation_info = {
+                "token": confirmation.token,
+                "description": description,
+                "action_type": action.type,
+                "mode": mode,
+            }
+            self._emit("confirmation_requested", confirmation=self.pending_confirmation_info())
             self.status(f"{mode} mit {controls}: {description}")
             if on_confirmation:
                 on_confirmation(f"{description}. Drücke F6 für die Freigabe.")
@@ -572,6 +623,8 @@ class Assistant:
             raise ComputerFlowError("Freigabe abgelaufen") from None
         finally:
             self._confirmation = None
+            self._confirmation_info = None
+            self._emit("confirmation_cleared")
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)
         return confirmation
@@ -580,6 +633,19 @@ class Assistant:
         job.check()
         if isinstance(decision, Act):
             self.executor.validate(decision.action, context, job)
+            self._last_action_type = decision.action.type
+            if context.screen is not None:
+                self._last_snapshot = context.screen
+                if isinstance(decision.action, VisualClick):
+                    self._last_target_point = (
+                        context.screen.cursor
+                        if decision.action.at_cursor
+                        else context.screen.crop.point(decision.action.x, decision.action.y)
+                    )
+                    self._last_target_label = decision.action.label
+                else:
+                    self._last_target_point = None
+                    self._last_target_label = None
             confirmation = await self._approved(decision.action, context, job, on_confirmation)
             if not self.platform.context_is_current(context):
                 job.cancel()
@@ -616,7 +682,14 @@ class Assistant:
         self.current = job
         self._confirm_event.clear()
         self._confirmation = None
+        self._confirmation_info = None
+        self._last_transcript = None
+        self._last_snapshot = None
+        self._last_target_point = None
+        self._last_target_label = None
+        self._last_action_type = None
         message = ""
+        self._emit("job_started", job_id=job.id)
         try:
             job.check()
             job.state = State.PLANNING
@@ -675,6 +748,24 @@ class Assistant:
             job.state = State.FAILED
             message = "Unerwarteter Komponentenfehler; Auftrag sicher beendet"
         finally:
+            snapshot_id = None
+            snapshot = self._last_snapshot
+            if snapshot is None and job.captures:
+                snapshot = next(reversed(job.captures.values()))
+            if (
+                self.store is not None
+                and self.config.privacy.debug_snapshots
+                and snapshot is not None
+            ):
+                saved_meta = self.store.record_snapshot(
+                    snapshot,
+                    job_id=job.id,
+                    target_point=self._last_target_point,
+                    target_label=self._last_target_label,
+                    action_type=self._last_action_type,
+                )
+                if saved_meta is not None:
+                    snapshot_id = saved_meta["id"]
             job.captures.clear()
             entry = HistoryEntry(
                 job_id=job.id,
@@ -684,10 +775,35 @@ class Assistant:
                 elapsed_seconds=round(time.monotonic() - job.started, 3),
             )
             self.history.append(entry)
+            if self.store is not None:
+                preview = (
+                    command
+                    if isinstance(command, str)
+                    else (self._last_transcript or "(Sprachauftrag)")
+                )
+                target_summary = (
+                    {
+                        "action_type": self._last_action_type,
+                        "label": self._last_target_label,
+                        "point": list(self._last_target_point) if self._last_target_point else None,
+                    }
+                    if self._last_action_type
+                    else None
+                )
+                stored = self.store.record_job(
+                    entry,
+                    command_preview=preview,
+                    target_summary=target_summary,
+                    snapshot_id=snapshot_id,
+                )
+                self._emit("job_finished", entry=stored)
+            else:
+                self._emit("job_finished")
             self.status(f"[{job.id[:8]}] {job.state}: {message}")
             if job.executed:
                 self.status("Gesendete Schritte: " + ", ".join(job.executed))
             self.executor.clear_confirmation()
             self._confirmation = None
+            self._confirmation_info = None
             self.current = None
         return entry

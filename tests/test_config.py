@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from computerflow.core.config import Config, ModelConfig, load_config
+from computerflow.core.config import Config, ModelConfig, PathsConfig, load_config
 from computerflow.core.errors import ComputerFlowError
 
 
@@ -12,6 +12,11 @@ def test_defaults_and_example_are_supported():
     assert config.trigger.key == "ctrl_r"
     assert config.model.backend == "llama_cpp"
     assert config.trigger.sample_rate == 16000
+    assert config.panel.enabled is True
+    assert config.panel.port == 47832
+    assert config.privacy.persistent_history is False
+    assert config.privacy.debug_snapshots is False
+    assert config.profile == "default"
 
 
 @pytest.mark.parametrize(
@@ -46,12 +51,24 @@ def test_ipv6_loopback():
         {"execution": {"timeout_seconds": 0}},
         {"trigger": {"sample_rate": 44100}},
         {"trigger": {"max_recording_seconds": "30"}},
-        {"panel": {"enabled": True}},
+        {"plugins": {"enabled": ["demo"]}},
+        {"panel": {"host": "0.0.0.0"}},
+        {"panel": {"port": 47831}},
+        {"runtime": {"quantization": "Q2_K"}},
+        {"profile": "../escape"},
     ],
 )
 def test_unsupported_or_coerced_configuration_is_rejected(value):
     with pytest.raises(ValidationError):
         Config.model_validate(value)
+
+
+@pytest.mark.parametrize("bad_path", ["/abs/path", "../outside", "sub/../../escape", "C:\\temp"])
+def test_paths_must_stay_relative_to_program_root(bad_path):
+    with pytest.raises(ValidationError):
+        PathsConfig(model_dir=bad_path)
+    with pytest.raises(ValidationError):
+        PathsConfig(profile_dir=bad_path)
 
 
 def test_yaml_errors_do_not_echo_private_values(tmp_path):

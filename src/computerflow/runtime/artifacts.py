@@ -76,6 +76,44 @@ def runtime_artifact(acceleration: str) -> Artifact:
     )
 
 
+QUANTIZATIONS: dict[str, dict] = {
+    "Q4_K_M": {
+        "id": "Q4_K_M",
+        "label": "Q4_K_M + Projektor Q8_0 (empfohlen, ca. 1,6 GB)",
+        "artifact": MODEL,
+        "projector": PROJECTOR,
+        "min_vram_mib": 4096,
+        "min_ram_mib": 4096,
+        "projector_quantization": "Q8_0",
+    }
+}
+
+
+def artifact_status(artifact: Artifact, directory: Path) -> dict:
+    target = directory / artifact.name
+    partial = target.with_suffix(target.suffix + ".part")
+    present = target.is_file()
+    verified = False
+    partial_bytes = partial.stat().st_size if partial.is_file() else 0
+    if present and target.stat().st_size == artifact.size:
+        verified = file_sha256(target) == artifact.sha256
+    percent = (
+        100
+        if verified
+        else min(99, int(partial_bytes / artifact.size * 100))
+        if partial_bytes > 0 and artifact.size > 0
+        else 0
+    )
+    return {
+        "name": artifact.name,
+        "expected_size": artifact.size,
+        "present": present,
+        "verified": verified,
+        "partial_bytes": partial_bytes,
+        "percent": percent,
+    }
+
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

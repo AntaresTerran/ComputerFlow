@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 import psutil
 
-from computerflow.core.config import Config, program_root, save_config
+from computerflow.core.config import Config, models_root, program_root, save_config
 from computerflow.core.errors import ComputerFlowError
 from computerflow.platform.protection import protect, unprotect
 from computerflow.runtime.artifacts import (
@@ -25,6 +25,7 @@ from computerflow.runtime.artifacts import (
     MODEL_CARD,
     MODEL_LICENSE,
     PROJECTOR,
+    QUANTIZATIONS,
     REPOSITORY,
     REVISION,
     download,
@@ -146,19 +147,157 @@ def parse_devices(output: str) -> list[dict]:
     return result
 
 
+def _relative_installed(path: Path, root: Path) -> str:
+    resolved = path.resolve()
+    if resolved.is_relative_to(root):
+        return str(resolved.relative_to(root))
+    prog = program_root()
+    if resolved.is_relative_to(prog):
+        return str(resolved.relative_to(prog))
+    raise ComputerFlowError("Installationspfad liegt außerhalb des ComputerFlow-Ordners")
+
+
+def hardware_recommendation(config: Config, devices: list[dict] | None = None) -> dict:
+    root = runtime_root(config)
+    profile = None
+    profile_path = root / "installation.json"
+    if profile_path.is_file():
+        try:
+            profile = read_json(profile_path)
+        except ComputerFlowError:
+            profile = None
+    available_devices = (
+        list(devices) if devices is not None else list((profile or {}).get("devices") or [])
+    )
+    if devices is None and not available_devices and profile:
+        vulkan_rel = (profile.get("executables") or {}).get("vulkan")
+        if vulkan_rel:
+            exe = (root / vulkan_rel).resolve()
+            if not exe.exists():
+                exe = (program_root() / vulkan_rel).resolve()
+            if exe.is_file():
+                available_devices = detect_devices(exe)
+
+    vm = psutil.virtual_memory()
+    ram_total_mib = int(vm.total // (1024 * 1024))
+    ram_available_mib = int(vm.available // (1024 * 1024))
+
+    recommended_quant = "Q4_K_M"
+    quant_spec = QUANTIZATIONS[recommended_quant]
+    min_vram = quant_spec["min_vram_mib"]
+    eligible = [d for d in available_devices if d.get("free_mib", 0) >= min_vram]
+    recommended_acc = "vulkan" if eligible else "cpu"
+    recommended_dev = eligible[0] if eligible else None
+
+    effective_quant = (
+        recommended_quant if config.runtime.quantization == "auto" else config.runtime.quantization
+    )
+    if config.runtime.acceleration == "cpu":
+        effective_acc = "cpu"
+        effective_dev = None
+    elif config.runtime.acceleration == "vulkan":
+        effective_acc = "vulkan"
+        if config.runtime.device:
+            effective_dev = next(
+                (d for d in available_devices if d.get("id") == config.runtime.device), None
+            )
+        else:
+            effective_dev = recommended_dev
+    else:
+        if config.runtime.device:
+            matched = [d for d in eligible if d.get("id") == config.runtime.device]
+            if matched:
+                effective_acc = "vulkan"
+                effective_dev = matched[0]
+            else:
+                effective_acc = "cpu"
+                effective_dev = None
+        else:
+            effective_acc = recommended_acc
+            effective_dev = recommended_dev
+
+    running_state = None
+    try:
+        running_state = ManagedRuntime(config).public_status()
+    except ComputerFlowError:
+        running_state = None
+    running_acc = (
+        running_state.get("acceleration")
+        if running_state and running_state.get("running")
+        else None
+    )
+
+    cpu_fallback_active = effective_acc == "cpu" or running_acc == "cpu"
+    cpu_fallback_reason = None
+    if running_acc == "cpu" and effective_acc == "vulkan":
+        cpu_fallback_reason = "Vulkan-Start fehlgeschlagen; aktiver CPU-Fallback."
+    elif effective_acc == "cpu":
+        if config.runtime.acceleration == "cpu":
+            cpu_fallback_reason = "CPU-Betrieb ist manuell gewählt."
+        elif config.runtime.device and not effective_dev:
+            cpu_fallback_reason = (
+                f"Gewähltes Vulkan-Gerät {config.runtime.device} nicht bereit; CPU-Fallback aktiv."
+            )
+        elif not available_devices:
+            cpu_fallback_reason = (
+                "Kein unterstütztes Vulkan-Gerät erkannt; sichtbarer CPU-Fallback."
+            )
+        else:
+            cpu_fallback_reason = (
+                f"Kein Vulkan-Gerät mit mindestens {min_vram} MiB freiem Speicher; "
+                "sichtbarer CPU-Fallback."
+            )
+
+    manual_override = (
+        config.runtime.acceleration != "auto"
+        or config.runtime.device is not None
+        or config.runtime.quantization != "auto"
+    )
+    return {
+        "recommended_acceleration": recommended_acc,
+        "recommended_device": recommended_dev,
+        "recommended_quantization": recommended_quant,
+        "effective_acceleration": effective_acc,
+        "effective_device": effective_dev,
+        "effective_quantization": effective_quant,
+        "manual_override": manual_override,
+        "cpu_fallback_active": cpu_fallback_active,
+        "cpu_fallback_reason": cpu_fallback_reason,
+        "available_devices": available_devices,
+        "available_quantizations": [
+            {
+                "id": qid,
+                "label": spec["label"],
+                "min_vram_mib": spec["min_vram_mib"],
+                "min_ram_mib": spec["min_ram_mib"],
+            }
+            for qid, spec in QUANTIZATIONS.items()
+        ],
+        "ram_total_mib": ram_total_mib,
+        "ram_available_mib": ram_available_mib,
+    }
+
+
 def install(config: Config, progress: Callable[[str], None] = print) -> dict:
     if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise ComputerFlowError("Verwaltete Laufzeit unterstützt Windows x64")
+    quantization = (
+        "Q4_K_M" if config.runtime.quantization == "auto" else config.runtime.quantization
+    )
+    if quantization not in QUANTIZATIONS:
+        raise ComputerFlowError(f"Nicht unterstützte Quantisierung: {quantization}")
+    spec = QUANTIZATIONS[quantization]
     root = runtime_root(config)
+    model_dir = models_root(config)
     profile_path = root / "installation.json"
-    model = download(MODEL, root / "models", progress)
-    projector = download(PROJECTOR, root / "models", progress)
+    model = download(spec["artifact"], model_dir, progress)
+    projector = download(spec["projector"], model_dir, progress)
     executables = {}
     for kind in ("vulkan", "cpu"):
         archive = download(runtime_artifact(kind), root / "downloads", progress)
         executables[kind] = extract_runtime(archive, root / "runtime" / BUILD / kind)
     devices = detect_devices(executables["vulkan"])
-    candidates = [d for d in devices if d["free_mib"] >= 4096]
+    candidates = [d for d in devices if d["free_mib"] >= spec["min_vram_mib"]]
     if config.runtime.device:
         candidates = [d for d in candidates if d["id"] == config.runtime.device]
     use_gpu = config.runtime.acceleration != "cpu" and bool(candidates)
@@ -174,13 +313,13 @@ def install(config: Config, progress: Callable[[str], None] = print) -> dict:
         "build_commit": BUILD_COMMIT,
         "repository": REPOSITORY,
         "model_revision": REVISION,
-        "model_path": str(model.resolve().relative_to(root)),
-        "model_sha256": MODEL.sha256,
-        "projector_path": str(projector.resolve().relative_to(root)),
-        "projector_sha256": PROJECTOR.sha256,
-        "quantization": "Q4_K_M",
-        "projector_quantization": "Q8_0",
-        "executables": {k: str(p.relative_to(root)) for k, p in executables.items()},
+        "model_path": _relative_installed(model, root),
+        "model_sha256": spec["artifact"].sha256,
+        "projector_path": _relative_installed(projector, root),
+        "projector_sha256": spec["projector"].sha256,
+        "quantization": quantization,
+        "projector_quantization": spec["projector_quantization"],
+        "executables": {k: _relative_installed(p, root) for k, p in executables.items()},
         "executable_sha256": {k: file_sha256(p) for k, p in executables.items()},
         "devices": devices,
         "device": selected,
@@ -188,10 +327,10 @@ def install(config: Config, progress: Callable[[str], None] = print) -> dict:
     }
     # These pinned text artifacts are cached too; repeated setup works offline.
     for artifact in (MODEL_LICENSE, MODEL_CARD):
-        download(artifact, root / "models", progress)
+        download(artifact, model_dir, progress)
     write_json(profile_path, profile)
     progress(
-        f"Eingerichtet: {BUILD}, Q4_K_M + Projektor Q8_0, "
+        f"Eingerichtet: {BUILD}, {quantization} + Projektor {spec['projector_quantization']}, "
         + (f"Vulkan / {selected['name']}" if selected else "CPU-Fallback (sichtbar)")
     )
     return profile
@@ -220,10 +359,24 @@ class ManagedRuntime:
         self.state_path = self.root / "server-state.tmp"
 
     def _installed_path(self, value: str) -> Path:
-        path = (self.root / value).resolve()
-        if not path.is_relative_to(self.root):
+        candidate = Path(value)
+        if candidate.is_absolute():
+            path = candidate.resolve()
+            if path.is_relative_to(self.root):
+                return path
             raise ComputerFlowError("Installationspfad liegt außerhalb des ComputerFlow-Ordners")
-        return path
+        path = (self.root / candidate).resolve()
+        if path.is_relative_to(self.root) and path.exists():
+            return path
+        root = program_root()
+        prog_path = (root / candidate).resolve()
+        if prog_path.is_relative_to(root) and (
+            prog_path.exists() or not path.is_relative_to(self.root)
+        ):
+            return prog_path
+        if path.is_relative_to(self.root):
+            return path
+        raise ComputerFlowError("Installationspfad liegt außerhalb des ComputerFlow-Ordners")
 
     def connection(self) -> dict | None:
         state = read_json(self.state_path)

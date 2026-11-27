@@ -58,6 +58,27 @@ class VoiceSession:
         self.last_voice = 0
         self._voice_level = 0.0
         self.wake_command = False
+        self.paused = False
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        if paused and self.recording:
+            self.cancel()
+        else:
+            self.trigger.recording_finished()
+        self.status("Assistent pausiert" if paused else "Assistent aktiv")
+
+    def apply_config(self, config: Config) -> None:
+        self.config = config
+        self.feedback.config = config.feedback
+        self.ducking.percent = config.feedback.duck_percent
+        self.recorder.config = config.trigger
+        self.trigger.config = config.trigger
+        self.trigger.execution = config.execution
+        if self.source is not None and hasattr(self.source, "sensitivity"):
+            self.source.sensitivity = config.wake.sensitivity
+        if self.source is not None and hasattr(self.source, "vad_mode"):
+            self.source.vad_mode = config.wake.vad_mode
 
     def post(self, callback, *args) -> None:
         if not self.loop.is_closed():
@@ -80,6 +101,10 @@ class VoiceSession:
             self.finish()
 
     def start(self, wake_end: int | None = None, recognized_at: int | None = None) -> None:
+        if self.paused:
+            if wake_end is None:
+                self.trigger.recording_finished()
+            return
         if self.recording or (self.task and not self.task.done()):
             if wake_end is None and (self.wake_end is not None or not self.recording):
                 self.trigger.recording_finished()
@@ -234,7 +259,13 @@ class VoiceSession:
                 if captured_at <= start:
                     continue
                 purpose = "stop"
-            elif not busy and not self.recording and self.config.wake.enabled and not own_audio:
+            elif (
+                not self.paused
+                and not busy
+                and not self.recording
+                and self.config.wake.enabled
+                and not own_audio
+            ):
                 purpose = "wake"
                 if self._foreground_speech(vad, pcm):
                     self.last_voice = end

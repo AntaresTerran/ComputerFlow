@@ -151,11 +151,54 @@ class RuntimeConfig(StrictModel):
     data_dir: str | None = None
     acceleration: Literal["auto", "vulkan", "cpu"] = "auto"
     device: str | None = Field(default=None, pattern=r"^Vulkan[0-9]+$")
+    quantization: Literal["auto", "Q4_K_M"] = "auto"
     startup_timeout_seconds: int = Field(default=120, ge=10, le=300)
+
+
+class PathsConfig(StrictModel):
+    model_dir: str | None = None
+    profile_dir: str | None = None
+
+    @field_validator("model_dir", "profile_dir")
+    @classmethod
+    def relative_program_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > 200 or "\x00" in cleaned:
+            raise ValueError("Ungültiger relativer Speicherpfad")
+        candidate = Path(cleaned)
+        if candidate.is_absolute() or candidate.drive:
+            raise ValueError("Speicherort muss relativ im ComputerFlow-Ordner liegen")
+        anchor = Path("/computerflow_root").resolve()
+        if not (anchor / candidate).resolve().is_relative_to(anchor):
+            raise ValueError("Speicherort darf den ComputerFlow-Ordner nicht verlassen")
+        return cleaned
+
+
+class PrivacyConfig(StrictModel):
+    persistent_history: bool = False
+    history_retention_hours: int = Field(default=24, ge=1, le=720)
+    history_max_entries: int = Field(default=200, ge=10, le=2000)
+    history_max_mb: int = Field(default=10, ge=1, le=100)
+    debug_snapshots: bool = False
+    debug_retention_hours: int = Field(default=24, ge=1, le=168)
+    debug_max_snapshots: int = Field(default=20, ge=1, le=100)
+    debug_max_mb: int = Field(default=25, ge=1, le=200)
+
+
+class PanelConfig(StrictModel):
+    enabled: bool = True
+    host: Literal["127.0.0.1", "::1"] = "127.0.0.1"
+    port: int = Field(default=47832, ge=1024, le=65535)
+    tray: bool = True
+    open_browser: bool = False
+    setup_completed: bool = False
 
 
 class Config(StrictModel):
     schema_version: Literal[1] = 1
+    profile: str = Field(default="default", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
     trigger: TriggerConfig = Field(default_factory=TriggerConfig)
     wake: WakeConfig = Field(default_factory=WakeConfig)
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
@@ -163,6 +206,9 @@ class Config(StrictModel):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    paths: PathsConfig = Field(default_factory=PathsConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    panel: PanelConfig = Field(default_factory=PanelConfig)
 
     @model_validator(mode="after")
     def audio_activation(self):
@@ -177,6 +223,11 @@ class Config(StrictModel):
             "vk:123",
         }:
             raise ValueError("PTT kollidiert mit Not-Aus")
+        if self.panel.enabled:
+            model_url = urlsplit(self.model.endpoint)
+            model_port = model_url.port or 80
+            if model_url.hostname == self.panel.host and model_port == self.panel.port:
+                raise ValueError("Web-Panel-Port kollidiert mit dem Modellserver-Endpunkt")
         return self
 
 
@@ -204,6 +255,30 @@ def program_root() -> Path:
 
 def default_config_path() -> Path:
     return program_root() / "config.yaml"
+
+
+def resolve_inside_root(relative_or_path: str, base: Path | None = None) -> Path:
+    root = program_root()
+    anchor = (base or root).resolve()
+    candidate = Path(relative_or_path)
+    if candidate.is_absolute() or candidate.drive:
+        raise ComputerFlowError("Speicherpfad muss relativ im ComputerFlow-Ordner liegen")
+    resolved = (anchor / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ComputerFlowError("Speicherpfad liegt außerhalb des ComputerFlow-Ordners")
+    return resolved
+
+
+def models_root(config: Config) -> Path:
+    if config.paths.model_dir:
+        return resolve_inside_root(config.paths.model_dir)
+    return (program_root() / (config.runtime.data_dir or ".computerflow")).resolve() / "models"
+
+
+def profiles_root(config: Config) -> Path:
+    if config.paths.profile_dir:
+        return resolve_inside_root(config.paths.profile_dir)
+    return (program_root() / (config.runtime.data_dir or ".computerflow")).resolve() / "profiles"
 
 
 def load_config(path: Path | None = None) -> Config:

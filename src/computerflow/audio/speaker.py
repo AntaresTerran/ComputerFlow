@@ -8,15 +8,15 @@ from pathlib import Path
 
 from computerflow.audio.recorder import Recorder
 from computerflow.audio.wake import VoskSource, install_audio, model_path
-from computerflow.core.config import Config, save_config
+from computerflow.core.config import Config, profiles_root, save_config
 from computerflow.core.errors import ComputerFlowError
 from computerflow.platform.protection import protect, unprotect
 from computerflow.runtime.artifacts import SPEAKER_MODEL
-from computerflow.runtime.manager import read_json, runtime_root, write_json
+from computerflow.runtime.manager import read_json, write_json
 
 
 def profile_path(config: Config) -> Path:
-    return runtime_root(config) / "profiles" / "speaker.tmp"
+    return profiles_root(config) / "speaker.tmp"
 
 
 def unit_vector(values) -> tuple[float, ...]:

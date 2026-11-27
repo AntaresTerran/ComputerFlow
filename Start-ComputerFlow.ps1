@@ -1,4 +1,5 @@
 param([switch]$Setup, [switch]$Doctor, [switch]$StopServer, [switch]$Microphone,
+    [switch]$Panel, [switch]$NoTray,
     [ValidateSet('enroll', 'status', 'delete')][string]$Speaker)
 $ErrorActionPreference = 'Stop'
 $taskEnvironment = @{
@@ -38,6 +39,12 @@ try {
         & uv run --no-sync computerflow --config $taskConfig speaker $Speaker
         exit $LASTEXITCODE
     }
+    if ($Panel -or (-not $Setup -and -not $Doctor -and -not $StopServer -and -not (Test-Path -LiteralPath $taskConfig))) {
+        $panelArgs = @('--config', $taskConfig, 'panel', '--open')
+        if ($NoTray) { $panelArgs += '--no-tray' }
+        & uv run --no-sync computerflow @panelArgs
+        exit $LASTEXITCODE
+    }
     if ($Setup -or -not (Test-Path -LiteralPath $taskConfig)) {
         & uv run --no-sync computerflow --config $taskConfig setup
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -52,7 +59,9 @@ try {
     } else {
         & uv run --no-sync computerflow --config $taskConfig audio-setup
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & uv run --no-sync computerflow --config $taskConfig listen
+        $listenArgs = @('--config', $taskConfig, 'listen')
+        if ($NoTray) { $listenArgs += '--no-tray' }
+        & uv run --no-sync computerflow @listenArgs
     }
     exit $LASTEXITCODE
 } finally {

@@ -4,7 +4,15 @@ Ein lokaler Sprach- und Bildschirmassistent für den Desktop im frühen Entwickl
 
 > „Computer, wechsle auf den Twitch-Tab von Papaplatte.“
 
-**Stand 0.0.3.** ComputerFlow kann Windows-Oberflächen über Accessibility und bei Bedarf über einen Bildausschnitt bedienen. Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
+**Stand 0.0.4.** ComputerFlow bietet nun ein geschütztes lokales Web-Panel, Windows-System-Tray, eine geführte Einrichtung bis zum Probebefehl, Geräteprofile mit sicherem Import/Export sowie optionale begrenzte Verlaufs- und Snapshot-Inspektion. Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
+
+## Implementiert für 0.0.4
+
+- **Geschütztes lokales Web-Panel (`127.0.0.1:47832`) & Windows-Tray:** Loopback-Bindung, zufälliges Sitzungs- und CSRF-Token, Kopplungscode sowie Browser-Übergabe per einmaligem Auto-POST ohne Token in URLs; Host-/Origin-/WebSocket-Prüfungen und restriktives CSP.
+- **Geführte Einrichtung:** Schrittweise Einrichtung im Panel für Speicherorte im Programmordner, Mikrofonauswahl mit flüchtigem RAM-Pegeltest, Trigger/Wake Word, Hardware-/Quantisierungswahl (inklusive sichtbarem CPU-Fallback), Live-Downloadfortschritt bzw. Übernahme vorhandener geprüfter Installationen, System-/Berechtigungsprüfung und Probebefehl.
+- **Kontrolle & Freigabe:** Live-Status per WebSocket, Pause/Fortsetzen, konkrete Auftragsfreigabe und -abbruch sowie Umschalten des Übungsmodus über Tray und Panel.
+- **Geräteprofile & Speicherorte:** Profilwechsel, benutzerspezifische Modell-/Profilunterordner innerhalb des Programmordners sowie sicherer Import/Export ohne Geheimnisse mit automatischer Prüfung und Neuzuordnung fremder Mikrofone, GPUs, Monitore oder Pfade.
+- **Datenschutz & Inspektion:** Audio und Bilder bleiben standardmäßig im RAM. Dauerhafter Auftragsverlauf (ohne Audio) und Debug-Snapshot-/Zielinspektion lassen sich getrennt freischalten, zeitlich/zahlen-/größenmäßig begrenzen und direkt löschen.
 
 ## Implementiert für 0.0.3
 
@@ -26,7 +34,7 @@ Ein lokaler Sprach- und Bildschirmassistent für den Desktop im frühen Entwickl
 
 Windows kann Fokuswechsel aus Hintergrundprozessen sperren. In diesem Fall meldet ComputerFlow den Wechsel als nicht bestätigt; globale Windows-Fokuseinstellungen werden nicht verändert.
 
-Tray, Web-Panel, der Windows-Installer und weitere Plattformadapter folgen in späteren Meilensteinen.
+Web-Panel, Tray und Geräteprofile werden über `.\Start-ComputerFlow.ps1 -Panel` (oder automatisch beim ersten Start ohne `config.yaml`) gestartet. Der Windows-Installer und weitere Plattformadapter folgen in späteren Meilensteinen.
 
 ### Beispiele für Desktop-Aufträge
 
@@ -97,6 +105,7 @@ Voraussetzungen: Windows x64, Python 3.11–3.14, [uv](https://docs.astral.sh/uv
 Das Startskript richtet Python-Abhängigkeiten und Modellgewichte im Programmordner ein und startet den Assistenten. `setup` installiert **llama.cpp b11960**, **LFM3-Omni-2B Q4_K_M**, den **Q8_0-Vision-/Audioprojektor** und das deutsche Vosk-Modell **small-de-0.15** für „Computer“ und Sprachstopp. [Gepinnte Downloads und Prüfsummen](src/computerflow/runtime/artifacts.py), [GGUF-Modellkarte](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF), [Vosk-Modellkatalog](https://alphacephei.com/vosk/models)
 
 ```powershell
+.\Start-ComputerFlow.ps1 -Panel       # Geschütztes lokales Web-Panel und Einrichtung öffnen
 .\Start-ComputerFlow.ps1 -Setup       # Nur einrichten / Dateien erneut prüfen
 .\Start-ComputerFlow.ps1 -Doctor      # Server starten und Diagnose anzeigen
 .\Start-ComputerFlow.ps1 -StopServer  # Eigenen Modellserver beenden
@@ -105,6 +114,8 @@ Das Startskript richtet Python-Abhängigkeiten und Modellgewichte im Programmord
 .\Start-ComputerFlow.ps1 -Speaker status
 .\Start-ComputerFlow.ps1 -Speaker delete
 ```
+
+Das Startskript akzeptiert außerdem `-NoTray` (ohne Windows-System-Tray). Fehlt `config.yaml`, startet `.\Start-ComputerFlow.ps1` direkt die geführte Einrichtung im Web-Panel.
 
 Ohne gespeicherte Auswahl fragt der erste interaktive Start nach dem Aufnahmegerät. Die Auswahl gilt nur für ComputerFlow. Windows-Standardgeräte werden dadurch nicht umgestellt. Bei fehlendem oder mehrdeutigem gespeichertem Gerätenamen erscheint eine Fehlermeldung mit dem Auswahlbefehl statt eines stillen Wechsels zum Headset. Die CLI bietet zusätzlich `microphone --list` und `microphone --select ID`.
 

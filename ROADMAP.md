@@ -1,6 +1,6 @@
 # ComputerFlow – Roadmap
 
-Planungsstand 27. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
+Planungsstand 27. November 2026. **Aktueller Entwicklungsstand 0.0.4.** Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
 
 ## Leitlinien
 
@@ -52,6 +52,8 @@ Planungsstand 27. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweis
 **Erreicht, wenn:** Repräsentative Aufträge auch bei Fokuswechseln, mehreren Monitoren und mehrdeutigen Zielen geprüft funktionieren. Browser-Grundbedienung wird bereits ohne Erweiterung erprobt.
 
 ### 0.0.4 – Einrichtung und Kontrolle
+
+**Status: implementiert am 27. November 2026.** Geschütztes lokales Web-Panel, Windows-System-Tray, geführte Einrichtung bis zum Probebefehl, Hardware-/Quantisierungsempfehlung mit sichtbarem CPU-Fallback, Geräteprofile mit sicherem Import/Export sowie opt-in begrenzte Verlaufs- und Snapshot-Inspektion stehen bereit.
 
 **Ergebnis:** ComputerFlow lässt sich ohne manuelle Bearbeitung einzelner Konfigurationsdateien einrichten und bedienen.
 

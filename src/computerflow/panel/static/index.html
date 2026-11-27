@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ComputerFlow – Einrichtung und Kontrolle</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="login-view" class="login-shell hidden">
+    <div class="card login-card">
+      <h1>ComputerFlow Panel</h1>
+      <p class="muted">Geschützte lokale Sitzung. Gib den Kopplungscode aus der Konsole ein (z. B. <code>ABCD-1234</code>).</p>
+      <form id="login-form" class="stack">
+        <label for="credential-input">Kopplungscode oder Sitzungstoken</label>
+        <input id="credential-input" type="password" autocomplete="off" required placeholder="XXXX-XXXX">
+        <button type="submit" class="btn primary">Anmelden</button>
+      </form>
+      <p id="login-error" class="alert error hidden"></p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-title">ComputerFlow</span>
+        <span id="version-badge" class="badge">0.0.4</span>
+        <span id="profile-badge" class="badge subtle">default</span>
+      </div>
+      <nav class="tabs" aria-label="Bereiche">
+        <button class="tab active" data-view="overview">Übersicht</button>
+        <button class="tab" data-view="setup">Einrichtung</button>
+        <button class="tab" data-view="settings">Einstellungen</button>
+        <button class="tab" data-view="history">Verlauf &amp; Inspektion</button>
+        <button class="tab" data-view="profiles">Profile &amp; Datenschutz</button>
+      </nav>
+      <div class="topbar-actions">
+        <span id="ws-indicator" class="badge subtle">Verbinde…</span>
+        <button id="logout-btn" class="btn small">Abmelden</button>
+      </div>
+    </header>
+
+    <div id="toast" class="alert hidden"></div>
+
+    <div id="confirmation-banner" class="card banner hidden">
+      <div>
+        <strong id="confirm-mode">Freigabe erforderlich</strong>
+        <p id="confirm-desc"></p>
+      </div>
+      <div class="row">
+        <button id="confirm-approve-btn" class="btn primary">Freigeben</button>
+        <button id="confirm-cancel-btn" class="btn danger">Abbrechen</button>
+      </div>
+    </div>
+
+    <div id="cpu-fallback-banner" class="alert warn hidden"></div>
+
+    <main>
+      <section id="view-overview" class="view active">
+        <div class="grid two">
+          <div class="card">
+            <h2>Status &amp; Steuerung</h2>
+            <dl class="kv">
+              <dt>Zustand</dt><dd id="status-state">–</dd>
+              <dt>Sprache/PTT</dt><dd id="status-voice">–</dd>
+              <dt>Übungsmodus</dt><dd id="status-practice">–</dd>
+              <dt>Modellserver</dt><dd id="status-server">–</dd>
+              <dt>Hardware</dt><dd id="status-hardware">–</dd>
+            </dl>
+            <div class="row wrap">
+              <button id="pause-btn" class="btn">Pausieren</button>
+              <button id="practice-toggle-btn" class="btn">Übungsmodus umschalten</button>
+              <button id="cancel-btn" class="btn danger">Auftrag abbrechen</button>
+              <button id="server-start-btn" class="btn">Server starten</button>
+              <button id="server-stop-btn" class="btn">Server stoppen</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Probebefehl ausführen</h2>
+            <p class="muted">Prüft die gesamte Kette vom Modellserver bis zur sicheren Windows-Aktion.</p>
+            <form id="probe-form" class="stack">
+              <label for="probe-input">Befehl</label>
+              <input id="probe-input" type="text" value="Setze die Systemlautstärke auf 30 Prozent" required>
+              <button type="submit" class="btn primary">Probebefehl starten</button>
+            </form>
+            <pre id="probe-output" class="codebox hidden"></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-setup" class="view">
+        <div class="card">
+          <div class="row between">
+            <h2>Geführte Einrichtung</h2>
+            <span id="setup-done-badge" class="badge">Offen</span>
+          </div>
+          <ol class="wizard-steps">
+            <li>
+              <h3>1. Profil &amp; Speicherorte (im Programmordner)</h3>
+              <p class="muted">Alle Modelle, Profile und Caches bleiben in Unterordnern des ComputerFlow-Ordners.</p>
+              <div class="grid two">
+                <label>Aktives Profil <input id="setup-profile" type="text" readonly></label>
+                <label>Modellordner (optional relativ) <input id="setup-model-dir" type="text" placeholder=".computerflow/models"></label>
+                <label>Profilordner (optional relativ) <input id="setup-profile-dir" type="text" placeholder=".computerflow/profiles"></label>
+              </div>
+              <button id="setup-save-paths-btn" class="btn">Speicherorte übernehmen</button>
+            </li>
+
+            <li>
+              <h3>2. Mikrofon, Pegeltest &amp; Trigger</h3>
+              <div class="row wrap">
+                <select id="setup-mic-select" aria-label="Mikrofon"></select>
+                <button id="setup-mic-save-btn" class="btn">Mikrofon speichern</button>
+                <button id="setup-mic-test-btn" class="btn">Pegel testen (RAM)</button>
+                <button id="setup-mic-refresh-btn" class="btn">Aktualisieren</button>
+              </div>
+              <div class="meter-wrap"><div id="mic-meter-bar" class="meter-bar"></div></div>
+              <p id="mic-test-result" class="muted">Noch kein Pegeltest durchgeführt.</p>
+              <div class="grid three">
+                <label>PTT-Taste <input id="setup-ptt-key" type="text"></label>
+                <label>PTT-Modus
+                  <select id="setup-ptt-mode">
+                    <option value="hold">hold (Loslassen verarbeitet)</option>
+                    <option value="toggle">toggle</option>
+                  </select>
+                </label>
+                <label class="checkbox"><input id="setup-wake-enabled" type="checkbox"> Wake Word „Computer“ aktiv</label>
+              </div>
+            </li>
+
+            <li>
+              <h3>3. Hardware, Quantisierung &amp; Modelle</h3>
+              <div id="setup-hardware-summary" class="muted"></div>
+              <div class="grid three">
+                <label>Beschleunigung
+                  <select id="setup-acc">
+                    <option value="auto">auto (Vulkan prüfen, sonst CPU)</option>
+                    <option value="vulkan">vulkan (GPU erzwingen)</option>
+                    <option value="cpu">cpu (sichtbarer CPU-Betrieb)</option>
+                  </select>
+                </label>
+                <label>Vulkan-Gerät
+                  <select id="setup-device"></select>
+                </label>
+                <label>Quantisierung
+                  <select id="setup-quant">
+                    <option value="auto">auto (Empfehlung)</option>
+                    <option value="Q4_K_M">Q4_K_M + Projektor Q8_0</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row wrap">
+                <button id="setup-save-hw-btn" class="btn">Hardwarewahl speichern</button>
+                <button id="setup-install-btn" class="btn primary">Laufzeit &amp; Modelle einrichten / prüfen</button>
+              </div>
+              <div class="meter-wrap"><div id="setup-progress-bar" class="meter-bar"></div></div>
+              <p id="setup-progress-text" class="muted">Bereit.</p>
+              <table class="table" id="setup-artifacts-table">
+                <thead><tr><th>Komponente</th><th>Status</th><th>Größe / Fortschritt</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </li>
+
+            <li>
+              <h3>4. Berechtigungen &amp; Systemprüfung</h3>
+              <button id="setup-recheck-btn" class="btn">Prüfung wiederholen</button>
+              <ul id="setup-permissions-list" class="check-list"></ul>
+            </li>
+
+            <li>
+              <h3>5. Probebefehl &amp; Abschluss</h3>
+              <div class="row wrap">
+                <input id="setup-probe-text" type="text" value="Setze die Systemlautstärke auf 30 Prozent">
+                <button id="setup-probe-btn" class="btn">Probebefehl ausführen</button>
+                <button id="setup-complete-btn" class="btn primary">Einrichtung abschließen</button>
+              </div>
+              <pre id="setup-probe-output" class="codebox hidden"></pre>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view">
+        <form id="settings-form" class="card stack">
+          <div class="row between">
+            <h2>Einstellungen</h2>
+            <button type="submit" class="btn primary">Änderungen speichern</button>
+          </div>
+          <p id="settings-restart-note" class="alert warn hidden"></p>
+          <div class="grid two">
+            <fieldset>
+              <legend>Audio &amp; Trigger</legend>
+              <label class="checkbox"><input name="trigger.enabled" type="checkbox"> Push-to-Talk aktiviert</label>
+              <label>PTT-Taste <input name="trigger.key" type="text"></label>
+              <label>PTT-Modus
+                <select name="trigger.mode">
+                  <option value="hold">hold</option>
+                  <option value="toggle">toggle</option>
+                </select>
+              </label>
+              <label>Max. Aufnahme (s) <input name="trigger.max_recording_seconds" type="number" min="1" max="60"></label>
+              <label class="checkbox"><input name="wake.enabled" type="checkbox"> Wake Word „Computer“</label>
+              <label>Empfindlichkeit (0.1–0.95) <input name="wake.sensitivity" type="number" step="0.05" min="0.1" max="0.95"></label>
+              <label>Stillzeit (s) <input name="wake.silence_seconds" type="number" step="0.1" min="0.4" max="3.0"></label>
+              <label class="checkbox"><input name="wake.speech_stop" type="checkbox"> Sprachstopp („Stopp“ / „Abbrechen“)</label>
+            </fieldset>
+
+            <fieldset>
+              <legend>Rückmeldung &amp; Sicherheit</legend>
+              <label>Sprachausgabe
+                <select name="feedback.mode">
+                  <option value="silent">silent</option>
+                  <option value="brief">brief</option>
+                  <option value="conversational">conversational</option>
+                </select>
+              </label>
+              <label>Lautstärke-Absenkung (%) <input name="feedback.duck_percent" type="number" min="0" max="80"></label>
+              <label class="checkbox"><input name="execution.practice_mode" type="checkbox"> Übungsmodus (jede Aktion per F6/Panel freigeben)</label>
+              <label class="checkbox"><input name="execution.voice_confirmation" type="checkbox"> Sprachfreigabe („Computer bestätigen“)</label>
+              <label>Not-Aus-Hotkey
+                <select name="execution.emergency_hotkey">
+                  <option value="ctrl+alt+escape">ctrl+alt+escape</option>
+                  <option value="ctrl+alt+f12">ctrl+alt+f12</option>
+                </select>
+              </label>
+              <label>Freigabe-Zeitlimit (s) <input name="execution.confirmation_timeout_seconds" type="number" min="5" max="60"></label>
+            </fieldset>
+
+            <fieldset>
+              <legend>Laufzeit, Hardware &amp; Modell</legend>
+              <label class="checkbox"><input name="runtime.managed" type="checkbox"> Verwalteter llama.cpp-Server</label>
+              <label>Beschleunigung
+                <select name="runtime.acceleration">
+                  <option value="auto">auto</option>
+                  <option value="vulkan">vulkan</option>
+                  <option value="cpu">cpu</option>
+                </select>
+              </label>
+              <label>Vulkan-Gerät (z. B. Vulkan0 oder leer) <input name="runtime.device" type="text"></label>
+              <label>Quantisierung
+                <select name="runtime.quantization">
+                  <option value="auto">auto</option>
+                  <option value="Q4_K_M">Q4_K_M</option>
+                </select>
+              </label>
+              <label>Server-Endpunkt <input name="model.endpoint" type="text"></label>
+            </fieldset>
+
+            <fieldset>
+              <legend>Bildschirm, Ausschlüsse &amp; Pfade</legend>
+              <label class="checkbox"><input name="vision.enabled" type="checkbox"> Bildkontext aktiviert</label>
+              <label>Aufnahmezeitpunkt
+                <select name="vision.timing">
+                  <option value="on_demand">on_demand</option>
+                  <option value="on_wake">on_wake</option>
+                  <option value="on_speech_end">on_speech_end</option>
+                  <option value="both">both</option>
+                </select>
+              </label>
+              <label>Klickvorschau (ms, 0 = aus) <input name="vision.preview_ms" type="number" min="0" max="2500"></label>
+              <label class="checkbox"><input name="vision.show_marks" type="checkbox"> Nummerierte Elementmarkierungen (SoM) anzeigen</label>
+              <label>Ausgeschlossene Apps (kommagetrennt) <input name="vision.excluded_apps" type="text"></label>
+              <label>Ausgeschlossene Fenstertitel (kommagetrennt) <input name="vision.excluded_titles" type="text"></label>
+              <label>Modellordner (relativ) <input name="paths.model_dir" type="text"></label>
+              <label>Profilordner (relativ) <input name="paths.profile_dir" type="text"></label>
+            </fieldset>
+          </div>
+        </form>
+      </section>
+
+      <section id="view-history" class="view">
+        <div class="grid two">
+          <div class="card">
+            <div class="row between">
+              <h2>Sitzungs- &amp; Auftragsverlauf</h2>
+              <button id="clear-history-btn" class="btn danger small">Verlauf löschen</button>
+            </div>
+            <table class="table" id="history-table">
+              <thead><tr><th>Auftrag</th><th>Zustand</th><th>Ergebnis</th><th>Dauer</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <div class="row between">
+              <h2>Snapshot- &amp; Zielinspektion</h2>
+              <button id="clear-snapshots-btn" class="btn danger small">Snapshots löschen</button>
+            </div>
+            <p id="snapshot-gate-note" class="muted"></p>
+            <div id="snapshots-list" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-profiles" class="view">
+        <div class="grid two">
+          <div class="card stack">
+            <h2>Geräteprofile</h2>
+            <div class="row wrap">
+              <input id="new-profile-name" type="text" placeholder="z. B. buero-pc">
+              <button id="create-profile-btn" class="btn">Aktuelles Setup speichern</button>
+            </div>
+            <table class="table" id="profiles-table">
+              <thead><tr><th>Profil</th><th>Status</th><th>Aktionen</th></tr></thead>
+              <tbody></tbody>
+            </table>
+            <h3>Sicherer Import / Export (ohne Geheimnisse)</h3>
+            <div class="row wrap">
+              <button id="export-profile-btn" class="btn">Aktives Profil exportieren</button>
+            </div>
+            <textarea id="import-raw-text" rows="7" placeholder="Exportiertes JSON/YAML hier einfügen…"></textarea>
+            <div class="row wrap">
+              <input id="import-name-input" type="text" placeholder="Ziel-Profilname (optional)">
+              <button id="import-preview-btn" class="btn">Vorschau &amp; Geräteprüfung</button>
+              <button id="import-commit-btn" class="btn primary">Importieren &amp; aktivieren</button>
+            </div>
+            <pre id="import-preview-output" class="codebox hidden"></pre>
+          </div>
+
+          <div class="card stack">
+            <h2>Datenschutz &amp; Aufbewahrung</h2>
+            <p class="muted">Audio und Bilder bleiben standardmäßig nur im RAM. Dauerhafte Speicherung erfordert deine Freigabe und wird automatisch begrenzt.</p>
+            <form id="privacy-form" class="stack">
+              <label class="checkbox"><input id="priv-history" type="checkbox"> Dauerhaften Auftragsverlauf speichern (ohne Audio)</label>
+              <div class="grid three">
+                <label>Aufbewahrung (Std.) <input id="priv-hist-hours" type="number" min="1" max="720"></label>
+                <label>Max. Einträge <input id="priv-hist-entries" type="number" min="10" max="2000"></label>
+                <label>Max. MB <input id="priv-hist-mb" type="number" min="1" max="100"></label>
+              </div>
+              <label class="checkbox"><input id="priv-snapshots" type="checkbox"> Snapshot- &amp; Zielinspektion für Debug aktivieren</label>
+              <div class="grid three">
+                <label>Aufbewahrung (Std.) <input id="priv-snap-hours" type="number" min="1" max="168"></label>
+                <label>Max. Snapshots <input id="priv-snap-count" type="number" min="1" max="100"></label>
+                <label>Max. MB <input id="priv-snap-mb" type="number" min="1" max="200"></label>
+              </div>
+              <button type="submit" class="btn primary">Datenschutzregeln speichern</button>
+            </form>
+            <div id="storage-usage-box" class="muted"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

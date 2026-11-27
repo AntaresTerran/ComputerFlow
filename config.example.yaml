@@ -1,7 +1,8 @@
-# Unterstützte Konfiguration des Entwicklungsstands 0.0.3.
+# Unterstützte Konfiguration des Entwicklungsstands 0.0.4.
 # Kopieren nach config.yaml; mit --config config.yaml explizit laden.
 # Unbekannte Felder und noch nicht implementierte Funktionen werden zurückgewiesen.
 schema_version: 1
+profile: default
 
 trigger:
   enabled: true
@@ -50,7 +51,30 @@ runtime:
   data_dir: null # Standard: .computerflow/ im Programmordner, Alternativen innerhalb dieses Ordners
   acceleration: auto # auto: Vulkan praktisch prüfen, sonst sichtbarer CPU-Fallback
   device: null # Alternativ konkrete ID aus setup, z. B. Vulkan0
+  quantization: auto # auto (Q4_K_M + Q8_0) oder explizite Quantisierung
   startup_timeout_seconds: 120
+
+paths:
+  model_dir: null # Optionaler relativer Unterordner im Programmordner
+  profile_dir: null # Optionaler relativer Unterordner im Programmordner
+
+privacy:
+  persistent_history: false # Dauerhaften Auftragsverlauf (ohne Audio) erst nach Freigabe speichern
+  history_retention_hours: 24
+  history_max_entries: 200
+  history_max_mb: 10
+  debug_snapshots: false # Debug-Snapshots und Zielinspektion erst nach Freigabe speichern
+  debug_retention_hours: 24
+  debug_max_snapshots: 20
+  debug_max_mb: 25
+
+panel:
+  enabled: true
+  host: 127.0.0.1 # Ausschließlich numerische Loopback-Adresse (127.0.0.1 oder ::1)
+  port: 47832 # Eigener Port, getrennt vom Modellserver (47831)
+  tray: true
+  open_browser: false
+  setup_completed: false
 
 execution:
   timeout_seconds: 90 # Einschließlich Aufnahme

@@ -19,11 +19,24 @@ from computerflow.audio.speaker import manage_speaker, profile_path
 from computerflow.audio.trigger import KeyboardTrigger
 from computerflow.audio.wake import audio_model_ready, install_audio
 from computerflow.brain.llama_cpp import LlamaCppBackend
-from computerflow.core.config import Config, load_config, program_root
+from computerflow.core.config import Config, load_config, models_root, profiles_root, program_root
 from computerflow.core.errors import ComputerFlowError
 from computerflow.core.jobs import Job, State
+from computerflow.core.profiles import (
+    activate_profile,
+    delete_profile,
+    export_profile,
+    import_profile,
+    list_profiles,
+    save_profile,
+)
+from computerflow.core.storage import SessionStore
+from computerflow.panel.controller import PanelController
+from computerflow.panel.server import PanelServer
+from computerflow.panel.tray import TraySnapshot, create_tray
 from computerflow.runtime.manager import (
     ManagedRuntime,
+    hardware_recommendation,
     install,
     lifecycle_lock,
     runtime_root,
@@ -66,6 +79,19 @@ async def diagnose(config: Config, offline: bool) -> int:
     report = {"versions": package_versions(), "desktop": "nur Windows implementiert"}
     okay = sys.platform == "win32"
     report["data_directory"] = str(runtime_root(config))
+    report["profile"] = config.profile
+    report["paths"] = {
+        "models": str(models_root(config)),
+        "profiles": str(profiles_root(config)),
+    }
+    report["panel"] = {
+        "enabled": config.panel.enabled,
+        "endpoint": f"http://{config.panel.host}:{config.panel.port}",
+        "tray": config.panel.tray,
+        "setup_completed": config.panel.setup_completed,
+    }
+    report["hardware"] = hardware_recommendation(config)
+    report["privacy"] = SessionStore(config).storage_usage()
     needs_voice = config.wake.enabled or config.wake.speech_stop
     installed = needs_voice and audio_model_ready(config)
     report["voice"] = {
@@ -133,28 +159,138 @@ async def diagnose(config: Config, offline: bool) -> int:
     return 0 if okay else 1
 
 
+def _tray_controller_for(controller: PanelController, server: PanelServer, *, enabled: bool, loop):
+    def snapshot() -> TraySnapshot:
+        s = controller.get_status()
+        return TraySnapshot(
+            version=s["version"],
+            state_label=s["state_label"],
+            paused=s["paused"],
+            practice_mode=s["practice_mode"],
+            has_confirmation=s["pending_confirmation"] is not None,
+            panel_url=server.url,
+        )
+
+    def handle_action(action_id: str) -> None:
+        if action_id == "open_panel":
+            server.open_in_browser()
+        elif action_id == "open_setup":
+            server.open_in_browser(view="setup")
+        elif action_id == "toggle_pause":
+            controller.set_paused(not controller.get_status()["paused"])
+        elif action_id == "toggle_practice":
+            controller.toggle_practice_mode()
+        elif action_id == "confirm":
+            try:
+                controller.confirm_pending()
+            except ComputerFlowError as exc:
+                console(f"Freigabe: {exc}")
+        elif action_id == "cancel":
+            controller.cancel_current()
+        elif action_id == "quit":
+            controller.request_quit()
+
+    return create_tray(snapshot, handle_action, enabled=enabled, loop=loop)
+
+
+async def run_panel(config: Config, args: argparse.Namespace) -> int:
+    panel_cfg = config.panel
+    if getattr(args, "host", None):
+        panel_cfg = panel_cfg.model_copy(update={"host": args.host})
+    if getattr(args, "port", None):
+        panel_cfg = panel_cfg.model_copy(update={"port": args.port})
+    if panel_cfg is not config.panel:
+        config = config.model_copy(update={"panel": panel_cfg})
+
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+    store = SessionStore(config)
+    controller = PanelController(config, args.config, store, on_quit=stop_event.set)
+    server = PanelServer(controller)
+    url = await server.start()
+    tray = _tray_controller_for(
+        controller, server, enabled=config.panel.tray and not args.no_tray, loop=loop
+    )
+    controller.attach_tray(tray)
+    tray.start()
+    console(f"Web-Panel bereit: {url}")
+    console(f"Kopplungscode: {server.auth.pairing_code}")
+    if args.open or config.panel.open_browser:
+        server.open_in_browser(view=None if config.panel.setup_completed else "setup")
+    try:
+        await stop_event.wait()
+        return 0
+    finally:
+        tray.close()
+        await server.close()
+
+
 async def run_assistant(config: Config, args: argparse.Namespace) -> int:
     desktop = desktop_platform(config)
     managed = ManagedRuntime(config, console)
     state = await asyncio.to_thread(managed.start) if config.runtime.managed else None
+    store = SessionStore(config)
+    assistant = None
     backend = LlamaCppBackend(
         config.model,
         api_key=state["api_key"] if state else None,
         runtime_info=managed.public_status() if state else None,
-        on_transcript=lambda text: console(f"Erkannt: {text}"),
+        on_transcript=lambda text: (
+            console(f"Erkannt: {text}"),
+            assistant.note_transcript(text) if assistant is not None else None,
+        ),
     )
     trigger = None
+    panel_server = None
+    tray = None
     try:
         runtime = await Job(10).guard(backend.probe())
         console("ComputerFlow " + __version__ + " | " + json.dumps(runtime, ensure_ascii=True))
-        assistant = Assistant(config, backend, desktop, console)
+        assistant = Assistant(config, backend, desktop, console, store=store)
         if args.action == "listen":
             if runtime["audio_input_reported"] is not True:
                 raise ComputerFlowError(
                     "Server bestätigt keine Audioeingabe. Omni-Modell/Projektor und llama.cpp "
                     "prüfen; computerflow doctor zeigt den gemeldeten Zustand."
                 )
-            await VoiceSession(config, assistant, console).run()
+            session = VoiceSession(config, assistant, console)
+            loop = asyncio.get_running_loop()
+            stop_event = asyncio.Event()
+            if config.panel.enabled and not getattr(args, "no_panel", False):
+                controller = PanelController(
+                    config,
+                    args.config,
+                    store,
+                    assistant=assistant,
+                    voice_session=session,
+                    on_quit=stop_event.set,
+                )
+                assistant.on_event = controller.publish
+                panel_server = PanelServer(controller)
+                url = await panel_server.start()
+                tray = _tray_controller_for(
+                    controller,
+                    panel_server,
+                    enabled=config.panel.tray and not getattr(args, "no_tray", False),
+                    loop=loop,
+                )
+                controller.attach_tray(tray)
+                tray.start()
+                console(f"Web-Panel bereit: {url}")
+                console(f"Kopplungscode: {panel_server.auth.pairing_code}")
+                if getattr(args, "open_panel", False) or config.panel.open_browser:
+                    panel_server.open_in_browser()
+            voice_task = asyncio.create_task(session.run())
+            quit_task = asyncio.create_task(stop_event.wait())
+            done, pending = await asyncio.wait(
+                {voice_task, quit_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                if task is voice_task:
+                    task.result()
             return 0
         loop = asyncio.get_running_loop()
         trigger = KeyboardTrigger(
@@ -172,6 +308,10 @@ async def run_assistant(config: Config, args: argparse.Namespace) -> int:
             print(json.dumps(asdict(entry), ensure_ascii=True))
         return 0 if entry.state in {State.DONE, State.WAITING} else 1
     finally:
+        if tray is not None:
+            tray.close()
+        if panel_server is not None:
+            await panel_server.close()
         if trigger:
             trigger.close()
         await backend.close()
@@ -192,7 +332,38 @@ def main(argv: list[str] | None = None) -> int:
     microphone.add_argument(
         "--select", help="Geräte-ID oder standard; ohne Angabe interaktive Auswahl"
     )
-    sub.add_parser("listen", help="Wake Word, PTT und Ausführung starten (Windows)")
+    listen = sub.add_parser("listen", help="Wake Word, PTT und Ausführung starten (Windows)")
+    listen.add_argument("--no-panel", action="store_true", help="Lokales Web-Panel nicht starten")
+    listen.add_argument("--no-tray", action="store_true", help="Windows-Tray nicht starten")
+    listen.add_argument("--open-panel", action="store_true", help="Web-Panel im Browser öffnen")
+    panel = sub.add_parser("panel", help="Geschütztes lokales Web-Panel und Einrichtung starten")
+    panel.add_argument("--no-tray", action="store_true", help="Windows-Tray nicht starten")
+    panel.add_argument("--open", action="store_true", help="Panel im Browser öffnen")
+    panel.add_argument("--host", choices=["127.0.0.1", "::1"], help="Loopback-Adresse")
+    panel.add_argument("--port", type=int, help="Lokaler Port")
+    profile_cmd = sub.add_parser(
+        "profile", help="Geräteprofile verwalten, exportieren, importieren"
+    )
+    profile_sub = profile_cmd.add_subparsers(dest="profile_op", required=True)
+    profile_sub.add_parser("list", help="Gespeicherte Geräteprofile anzeigen")
+    p_create = profile_sub.add_parser("create", help="Aktuelle Konfiguration als Profil speichern")
+    p_create.add_argument("name")
+    p_activate = profile_sub.add_parser("activate", help="Gespeichertes Profil aktivieren")
+    p_activate.add_argument("name")
+    p_delete = profile_sub.add_parser("delete", help="Gespeichertes Profil löschen")
+    p_delete.add_argument("name")
+    p_export = profile_sub.add_parser("export", help="Profil ohne Geheimnisse exportieren")
+    p_export.add_argument("name", nargs="?")
+    p_export.add_argument("--out", type=Path, help="Zieldatei für den Export")
+    p_import = profile_sub.add_parser("import", help="Profil prüfen und importieren")
+    p_import.add_argument("file", type=Path)
+    p_import.add_argument("--name", help="Optionaler Ziel-Profilname")
+    p_import.add_argument("--activate", action="store_true", help="Nach Import aktivieren")
+    privacy_cmd = sub.add_parser("privacy", help="Datenschutzstatus und Löschfunktionen")
+    privacy_sub = privacy_cmd.add_subparsers(dest="privacy_op", required=True)
+    privacy_sub.add_parser("status", help="Speichernutzung und Grenzen anzeigen")
+    privacy_sub.add_parser("clear-history", help="Gespeicherten Verlauf löschen")
+    privacy_sub.add_parser("clear-snapshots", help="Gespeicherte Debug-Snapshots löschen")
     sub.add_parser("setup", help="Geprüfte lokale Laufzeit, Modell und Projektor einrichten")
     sub.add_parser("audio-setup", help="Lokales Modell für Wake Word und Sprachstopp einrichten")
     speaker = sub.add_parser("speaker", help="Freiwillige lokale Stimmprüfung verwalten")
@@ -210,7 +381,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ComputerFlowError("Konfiguration muss im ComputerFlow-Ordner liegen")
         config = (
             Config()
-            if args.action in {"setup", "microphone"} and args.config and not args.config.exists()
+            if args.action in {"setup", "microphone", "panel", "profile", "privacy"}
+            and args.config
+            and not args.config.exists()
             else load_config(args.config)
         )
         if not runtime_root(config).is_relative_to(program_root()):
@@ -267,6 +440,51 @@ def main(argv: list[str] | None = None) -> int:
                 raise ComputerFlowError(
                     "Audiogeräte nicht lesbar; Desktop-Extra installieren"
                 ) from exc
+        if args.action == "profile":
+            if args.profile_op == "list":
+                print(json.dumps(list_profiles(config), indent=2, ensure_ascii=True))
+            elif args.profile_op == "create":
+                saved = save_profile(config, args.name)
+                console(f"Geräteprofil gespeichert: {saved}")
+            elif args.profile_op == "activate":
+                loaded, warnings = activate_profile(config, args.name, args.config)
+                console(f"Geräteprofil aktiviert: {loaded.profile}")
+                for warning in warnings:
+                    console(f"Hinweis: {warning}")
+            elif args.profile_op == "delete":
+                deleted = delete_profile(config, args.name)
+                console("Geräteprofil gelöscht" if deleted else "Geräteprofil nicht vorhanden")
+            elif args.profile_op == "export":
+                exported = json.dumps(
+                    export_profile(config, args.name), indent=2, ensure_ascii=True
+                )
+                if args.out:
+                    args.out.write_text(exported + "\n", encoding="utf-8")
+                    console(f"Profil exportiert (ohne Geheimnisse): {args.out}")
+                else:
+                    print(exported)
+            elif args.profile_op == "import":
+                raw = args.file.read_text(encoding="utf-8")
+                report = import_profile(
+                    raw,
+                    config,
+                    target_name=args.name,
+                    activate=args.activate,
+                    config_path=args.config,
+                )
+                print(json.dumps(report.to_dict(), indent=2, ensure_ascii=True))
+            return 0
+        if args.action == "privacy":
+            store = SessionStore(config)
+            if args.privacy_op == "status":
+                print(json.dumps(store.storage_usage(), indent=2, ensure_ascii=True))
+            elif args.privacy_op == "clear-history":
+                print(json.dumps(store.clear_history(), indent=2, ensure_ascii=True))
+            elif args.privacy_op == "clear-snapshots":
+                print(json.dumps(store.clear_snapshots(), indent=2, ensure_ascii=True))
+            return 0
+        if args.action == "panel":
+            return run_cli(run_panel(config, args))
         if args.action == "doctor":
             return run_cli(diagnose(config, args.offline))
         return run_cli(run_assistant(config, args))
