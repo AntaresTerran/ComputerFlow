@@ -205,7 +205,110 @@ async def run_panel(config: Config, args: argparse.Namespace) -> int:
     loop = asyncio.get_running_loop()
     stop_event = asyncio.Event()
     store = SessionStore(config)
-    controller = PanelController(config, args.config, store, on_quit=stop_event.set)
+    voice_lock = asyncio.Lock()
+    voice_state: dict = {"task": None, "backend": None}
+
+    async def stop_voice() -> None:
+        async with voice_lock:
+            task = voice_state["task"]
+            backend = voice_state["backend"]
+            voice_state["task"] = None
+            voice_state["backend"] = None
+            controller.voice_session = None
+            controller.assistant = None
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if backend is not None:
+                await backend.close()
+
+    async def start_voice() -> None:
+        async with voice_lock:
+            if voice_state["task"] is not None and not voice_state["task"].done():
+                return
+            current_cfg = controller.config
+            await asyncio.to_thread(install_audio, current_cfg, console)
+            desktop = desktop_platform(current_cfg)
+            managed = ManagedRuntime(current_cfg, console)
+            state = await asyncio.to_thread(managed.start) if current_cfg.runtime.managed else None
+            assistant = None
+            backend = LlamaCppBackend(
+                current_cfg.model,
+                api_key=state["api_key"] if state else None,
+                runtime_info=managed.public_status() if state else None,
+                on_transcript=lambda text: (
+                    console(f"Erkannt: {text}"),
+                    assistant.note_transcript(text) if assistant is not None else None,
+                ),
+            )
+            ready_event = asyncio.Event()
+            try:
+                runtime = await Job(10).guard(backend.probe())
+                if runtime.get("audio_input_reported") is not True:
+                    raise ComputerFlowError(
+                        "Server bestätigt keine Audioeingabe. Omni-Modell/Projektor und "
+                        "llama.cpp prüfen."
+                    )
+                assistant = Assistant(
+                    current_cfg,
+                    backend,
+                    desktop,
+                    console,
+                    store=store,
+                    on_event=controller.publish,
+                )
+                session = VoiceSession(
+                    current_cfg,
+                    assistant,
+                    console,
+                    on_ready=lambda: (
+                        ready_event.set(),
+                        controller._sync_tray(),
+                        controller.publish({"type": "status", "status": controller.get_status()}),
+                    ),
+                )
+                controller.assistant = assistant
+                controller.voice_session = session
+                task = asyncio.create_task(session.run())
+                voice_state["task"] = task
+                voice_state["backend"] = backend
+
+                def _cleanup_done(done_task: asyncio.Task) -> None:
+                    if voice_state["task"] is done_task:
+                        voice_state["task"] = None
+                        voice_state["backend"] = None
+                        controller.voice_session = None
+                        controller.assistant = None
+                        loop.create_task(backend.close())
+                        controller._sync_tray()
+                        controller.publish({"type": "status", "status": controller.get_status()})
+
+                task.add_done_callback(_cleanup_done)
+                ready_task = asyncio.create_task(ready_event.wait())
+                done, pending = await asyncio.wait(
+                    {task, ready_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    if p is ready_task:
+                        p.cancel()
+                if task in done:
+                    await task
+            except Exception:
+                controller.voice_session = None
+                controller.assistant = None
+                voice_state["task"] = None
+                voice_state["backend"] = None
+                await backend.close()
+                raise
+
+    controller = PanelController(
+        config,
+        args.config,
+        store,
+        on_quit=stop_event.set,
+        start_voice_fn=start_voice,
+        stop_voice_fn=stop_voice,
+    )
     server = PanelServer(controller)
     url = await server.start()
     tray = _tray_controller_for(
@@ -221,6 +324,7 @@ async def run_panel(config: Config, args: argparse.Namespace) -> int:
         await stop_event.wait()
         return 0
     finally:
+        await stop_voice()
         tray.close()
         await server.close()
 
@@ -256,7 +360,10 @@ async def run_assistant(config: Config, args: argparse.Namespace) -> int:
             session = VoiceSession(config, assistant, console)
             loop = asyncio.get_running_loop()
             stop_event = asyncio.Event()
-            if config.panel.enabled and not getattr(args, "no_panel", False):
+            use_panel = (
+                config.panel.enabled or getattr(args, "open_panel", False)
+            ) and not getattr(args, "no_panel", False)
+            if use_panel:
                 controller = PanelController(
                     config,
                     args.config,
@@ -266,6 +373,10 @@ async def run_assistant(config: Config, args: argparse.Namespace) -> int:
                     on_quit=stop_event.set,
                 )
                 assistant.on_event = controller.publish
+                session.on_ready = lambda: (
+                    controller._sync_tray(),
+                    controller.publish({"type": "status", "status": controller.get_status()}),
+                )
                 panel_server = PanelServer(controller)
                 url = await panel_server.start()
                 tray = _tray_controller_for(
@@ -279,7 +390,9 @@ async def run_assistant(config: Config, args: argparse.Namespace) -> int:
                 console(f"Web-Panel bereit: {url}")
                 console(f"Kopplungscode: {panel_server.auth.pairing_code}")
                 if getattr(args, "open_panel", False) or config.panel.open_browser:
-                    panel_server.open_in_browser()
+                    panel_server.open_in_browser(
+                        view=None if config.panel.setup_completed else "setup"
+                    )
             voice_task = asyncio.create_task(session.run())
             quit_task = asyncio.create_task(stop_event.wait())
             done, pending = await asyncio.wait(

@@ -459,6 +459,12 @@ class PanelServer:
                 writer, 200, self.controller.set_paused(bool(payload.get("paused")))
             )
             return
+        if path == "/api/control/voice" and method == "POST":
+            payload = json_body()
+            await self._send_json(
+                writer, 200, await self.controller.set_voice_active(bool(payload.get("active")))
+            )
+            return
         if path == "/api/control/confirm" and method == "POST":
             payload = json_body()
             await self._send_json(

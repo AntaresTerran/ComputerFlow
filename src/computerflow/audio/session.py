@@ -22,10 +22,17 @@ from computerflow.core.jobs import Job, State
 
 
 class VoiceSession:
-    def __init__(self, config: Config, assistant: Assistant, status: Callable[[str], None] = print):
+    def __init__(
+        self,
+        config: Config,
+        assistant: Assistant,
+        status: Callable[[str], None] = print,
+        on_ready: Callable[[], None] | None = None,
+    ):
         self.config = config
         self.assistant = assistant
         self.status = status
+        self.on_ready = on_ready
         self.loop = asyncio.get_running_loop()
         self.ducking = Ducking(config.feedback.duck_percent, status)
         self.feedback = Feedback(config.feedback, status, self.ducking)
@@ -59,6 +66,7 @@ class VoiceSession:
         self._voice_level = 0.0
         self.wake_command = False
         self.paused = False
+        self.ready = False
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -346,11 +354,15 @@ class VoiceSession:
                 + f". Not-Aus {self.config.execution.emergency_hotkey}, "
                 "F6 Freigabe, Strg+C beendet."
             )
+            self.ready = True
+            if self.on_ready is not None:
+                self.on_ready()
             if self.source:
                 await self._listen_voice()
             else:
                 await asyncio.Event().wait()
         finally:
+            self.ready = False
             try:
                 self.cancel()
                 self.trigger.close()

@@ -105,7 +105,8 @@ Voraussetzungen: Windows x64, Python 3.11–3.14, [uv](https://docs.astral.sh/uv
 Das Startskript richtet Python-Abhängigkeiten und Modellgewichte im Programmordner ein und startet den Assistenten. `setup` installiert **llama.cpp b11960**, **LFM3-Omni-2B Q4_K_M**, den **Q8_0-Vision-/Audioprojektor** und das deutsche Vosk-Modell **small-de-0.15** für „Computer“ und Sprachstopp. [Gepinnte Downloads und Prüfsummen](src/computerflow/runtime/artifacts.py), [GGUF-Modellkarte](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF), [Vosk-Modellkatalog](https://alphacephei.com/vosk/models)
 
 ```powershell
-.\Start-ComputerFlow.ps1 -Panel       # Geschütztes lokales Web-Panel und Einrichtung öffnen
+.\Start-ComputerFlow.ps1 -Panel       # Assistent mit Wake Word, PTT und offenem Web-Panel starten
+.\Start-ComputerFlow.ps1 -PanelOnly   # Nur Web-Panel und Einrichtung ohne Spracheingabe öffnen
 .\Start-ComputerFlow.ps1 -Setup       # Nur einrichten / Dateien erneut prüfen
 .\Start-ComputerFlow.ps1 -Doctor      # Server starten und Diagnose anzeigen
 .\Start-ComputerFlow.ps1 -StopServer  # Eigenen Modellserver beenden
@@ -115,7 +116,7 @@ Das Startskript richtet Python-Abhängigkeiten und Modellgewichte im Programmord
 .\Start-ComputerFlow.ps1 -Speaker delete
 ```
 
-Das Startskript akzeptiert außerdem `-NoTray` (ohne Windows-System-Tray). Fehlt `config.yaml`, startet `.\Start-ComputerFlow.ps1` direkt die geführte Einrichtung im Web-Panel.
+Das Startskript akzeptiert außerdem `-NoTray` (ohne Windows-System-Tray). Fehlt `config.yaml`, startet `.\Start-ComputerFlow.ps1` direkt die geführte Einrichtung im Web-Panel. Im reinen Panel-Modus lässt sich die Spracheingabe bei Bedarf auch direkt über das Web-Panel starten.
 
 Ohne gespeicherte Auswahl fragt der erste interaktive Start nach dem Aufnahmegerät. Die Auswahl gilt nur für ComputerFlow. Windows-Standardgeräte werden dadurch nicht umgestellt. Bei fehlendem oder mehrdeutigem gespeichertem Gerätenamen erscheint eine Fehlermeldung mit dem Auswahlbefehl statt eines stillen Wechsels zum Headset. Die CLI bietet zusätzlich `microphone --list` und `microphone --select ID`.
 

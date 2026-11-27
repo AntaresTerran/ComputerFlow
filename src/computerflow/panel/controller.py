@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from pathlib import Path
 
@@ -57,6 +57,8 @@ class PanelController:
         assistant: Assistant | None = None,
         voice_session=None,
         on_quit: Callable[[], None] | None = None,
+        start_voice_fn: Callable[[], Awaitable[None]] | None = None,
+        stop_voice_fn: Callable[[], Awaitable[None]] | None = None,
     ):
         self.config = config
         self.config_path = config_path or default_config_path()
@@ -64,6 +66,8 @@ class PanelController:
         self.assistant = assistant
         self.voice_session = voice_session
         self.on_quit = on_quit
+        self._start_voice_fn = start_voice_fn
+        self._stop_voice_fn = stop_voice_fn
         self.panel_url = ""
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict]] = set()
@@ -126,14 +130,17 @@ class PanelController:
     def get_status(self) -> dict:
         active = self._active_assistant()
         paused = bool(self.voice_session.paused) if self.voice_session is not None else False
+        voice_ready = (
+            bool(getattr(self.voice_session, "ready", False)) if self.voice_session else False
+        )
         if active is not None and active.current is not None:
             state_label = str(active.current.state)
         elif paused:
             state_label = "Pausiert"
         elif self.voice_session is not None:
-            state_label = "Bereit (Sprache/PTT aktiv)"
+            state_label = "Bereit (Sprache/PTT aktiv)" if voice_ready else "Spracheingabe startet…"
         else:
-            state_label = "Panel aktiv"
+            state_label = "Panel aktiv (Spracheingabe aus)"
 
         try:
             server_status = (
@@ -151,6 +158,9 @@ class PanelController:
             "paused": paused,
             "practice_mode": self.config.execution.practice_mode,
             "voice_active": self.voice_session is not None,
+            "voice_ready": voice_ready,
+            "can_start_voice": self._start_voice_fn is not None,
+            "can_stop_voice": self._stop_voice_fn is not None,
             "state_label": state_label,
             "pending_confirmation": active.pending_confirmation_info() if active else None,
             "server": server_status,
@@ -162,6 +172,27 @@ class PanelController:
     def set_paused(self, paused: bool) -> dict:
         if self.voice_session is not None:
             self.voice_session.set_paused(paused)
+        self._sync_tray()
+        status = self.get_status()
+        self.publish({"type": "status", "status": status})
+        return status
+
+    async def set_voice_active(self, active: bool) -> dict:
+        if active:
+            if self.voice_session is None:
+                if self._start_voice_fn is None:
+                    raise ComputerFlowError(
+                        "Spracheingabe kann in diesem Modus nicht gestartet werden"
+                    )
+                await self._start_voice_fn()
+        else:
+            if self.voice_session is not None:
+                if self._stop_voice_fn is None:
+                    raise ComputerFlowError(
+                        "Spracheingabe kann in diesem Modus nicht getrennt beendet werden; "
+                        "nutze Pausieren"
+                    )
+                await self._stop_voice_fn()
         self._sync_tray()
         status = self.get_status()
         self.publish({"type": "status", "status": status})

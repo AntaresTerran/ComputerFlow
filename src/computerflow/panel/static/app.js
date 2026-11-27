@@ -61,8 +61,8 @@
     $("profile-badge").textContent = s.profile || "default";
     $("status-state").textContent = s.state_label || "–";
     $("status-voice").textContent = s.voice_active
-      ? (s.paused ? "Pausiert" : "Aktiv")
-      : "Nur Panel";
+      ? (s.paused ? "Pausiert" : s.voice_ready === false ? "Startet…" : "Aktiv")
+      : "Aus (nur Panel)";
     $("status-practice").textContent = s.practice_mode ? "Aktiv (F6/Panel)" : "Aus";
     const srv = s.server || {};
     $("status-server").textContent = srv.running === true
@@ -76,6 +76,28 @@
     $("status-hardware").textContent = `${hw.effective_acceleration || "cpu"} · ${devLabel} · ${hw.effective_quantization || "Q4_K_M"}`;
 
     $("pause-btn").textContent = s.paused ? "Fortsetzen" : "Pausieren";
+    $("pause-btn").disabled = !s.voice_active;
+
+    const voiceBanner = $("voice-inactive-banner");
+    const bannerStartBtn = $("banner-voice-start-btn");
+    const voiceToggleBtn = $("voice-toggle-btn");
+    if (!s.voice_active) {
+      voiceBanner.classList.remove("hidden");
+      bannerStartBtn.classList.toggle("hidden", !s.can_start_voice);
+    } else {
+      voiceBanner.classList.add("hidden");
+      bannerStartBtn.classList.add("hidden");
+    }
+    if (s.voice_active && s.can_stop_voice) {
+      voiceToggleBtn.textContent = "Spracheingabe stoppen";
+      voiceToggleBtn.classList.remove("hidden", "primary");
+    } else if (!s.voice_active && s.can_start_voice) {
+      voiceToggleBtn.textContent = "Spracheingabe starten";
+      voiceToggleBtn.classList.remove("hidden");
+      voiceToggleBtn.classList.add("primary");
+    } else {
+      voiceToggleBtn.classList.add("hidden");
+    }
     $("setup-done-badge").textContent = s.setup_completed ? "Abgeschlossen" : "Offen";
     $("setup-done-badge").className = s.setup_completed ? "badge ok" : "badge warn";
 
@@ -407,6 +429,17 @@
       $("app-shell").classList.add("hidden");
       $("login-view").classList.remove("hidden");
     });
+
+    async function toggleVoice(active) {
+      try {
+        renderStatus(await api("/api/control/voice", { method: "POST", json: { active } }));
+        showToast(active ? "Spracheingabe und PTT aktiviert." : "Spracheingabe gestoppt.");
+      } catch (e) { showToast(e.message, "error"); }
+    }
+    $("voice-toggle-btn").addEventListener("click", () => {
+      toggleVoice(!(state.status && state.status.voice_active));
+    });
+    $("banner-voice-start-btn").addEventListener("click", () => toggleVoice(true));
 
     $("pause-btn").addEventListener("click", async () => {
       const next = !(state.status && state.status.paused);

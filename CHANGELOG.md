@@ -6,6 +6,7 @@
 - **Windows-System-Tray:** Natives Tray-Symbol über `ctypes` (`Shell_NotifyIconW`) mit aktuellem Zustand, Panel-/Einrichtungsaufruf, Pause/Fortsetzen, Übungsmodus, Freigabe, Abbruch und Beenden.
 - **Geführte Einrichtung:** 5-stufiger Einrichtungsassistent im Panel inklusive Speicherortwahl im Programmordner, Mikrofonauswahl mit flüchtigem RAM-Pegeltest, automatischer Hardware-/Quantisierungsempfehlung mit manueller Übersteuerung und sichtbarem CPU-Fallback, Live-Downloadfortschritt, Systemprüfung und Probebefehl.
 - **Geräteprofile & Speicherorte:** Benannte Profile (`default`, benutzerdefiniert), relative Modell-/Profilunterordner im Programmordner sowie geheimnisfreier Export/Import mit Vorschau und Neuzuordnung unpassender Mikrofone, GPUs, Monitore oder Pfade.
+- **CLI & Startskript:** `.\Start-ComputerFlow.ps1 -Panel` startet Assistent (Wake Word + PTT), Tray und Web-Panel gemeinsam (`-PanelOnly` für den reinen Einrichtungs-/Panel-Modus); zusätzlich lässt sich die Spracheingabe live im Web-Panel starten und stoppen.
 - **Datenschutz & Inspektion:** Opt-in begrenzter dauerhafter Verlauf (`history.jsonl`) und opt-in Debug-Snapshot-/Zielinspektion (`debug/snapshots`) mit Aufbewahrungs-, Anzahl- und Speicherlimits sowie direkten Löschfunktionen in Panel und CLI (`profile`, `privacy`).
 
 ## 0.0.3 – 5. November 2026

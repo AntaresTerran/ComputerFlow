@@ -107,3 +107,57 @@ def test_cli_profile_and_privacy_commands(monkeypatch, tmp_path, capsys):
     status = json.loads(capsys.readouterr().out)
     assert status["persistent_history_enabled"] is False
     assert status["debug_snapshots_enabled"] is False
+
+
+async def test_voice_session_fires_on_ready_when_opened(monkeypatch):
+    class DummyAssistant:
+        confirmation_started = 0.0
+        pending_confirmation = None
+
+        def capture_at(self, stage, job):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(
+        "computerflow.audio.session.KeyboardTrigger",
+        lambda *a, **kw: type(
+            "T",
+            (),
+            {
+                "recording_finished": lambda self: None,
+                "open": lambda self: None,
+                "close": lambda self: None,
+            },
+        )(),
+    )
+    monkeypatch.setattr(
+        "computerflow.audio.session.Recorder",
+        lambda *a, **kw: type(
+            "R",
+            (),
+            {
+                "device_name": "TestMic",
+                "open": lambda self: None,
+                "discard": lambda self: None,
+                "close": lambda self: None,
+            },
+        )(),
+    )
+
+    ready_calls = []
+    cfg = Config(wake=Config().wake.model_copy(update={"enabled": False, "speech_stop": False}))
+    session = VoiceSession(
+        cfg, DummyAssistant(), lambda _: None, on_ready=lambda: ready_calls.append(True)
+    )
+    task = __import__("asyncio").create_task(session.run())
+    for _ in range(30):
+        if session.ready:
+            break
+        await __import__("asyncio").sleep(0.01)
+    assert session.ready is True
+    assert ready_calls == [True]
+    task.cancel()
+    await __import__("asyncio").gather(task, return_exceptions=True)
+    assert session.ready is False

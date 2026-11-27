@@ -325,3 +325,49 @@ def test_hardware_recommendation_reports_cpu_fallback_and_override(tmp_path):
     assert override["manual_override"] is True
     assert override["effective_acceleration"] == "cpu"
     assert override["cpu_fallback_active"] is True
+
+
+async def test_panel_voice_toggle_endpoint_starts_and_stops_voice(monkeypatch, tmp_path):
+    cfg, store, controller, server = _make_server(monkeypatch, tmp_path)
+    fake_session = type("VS", (), {"paused": False, "ready": True})()
+
+    async def start_voice():
+        controller.voice_session = fake_session
+
+    async def stop_voice():
+        controller.voice_session = None
+
+    controller._start_voice_fn = start_voice
+    controller._stop_voice_fn = stop_voice
+    url = await server.start()
+    try:
+        async with httpx.AsyncClient(base_url=url, trust_env=False) as client:
+            login = await client.post(
+                "/api/auth/session",
+                json={"credential": server.auth.pairing_code},
+                headers={"Origin": url},
+            )
+            csrf = login.json()["csrf_token"]
+            hdrs = {"Origin": url, "X-ComputerFlow-CSRF": csrf}
+
+            initial = (await client.get("/api/status")).json()
+            assert initial["voice_active"] is False
+            assert initial["can_start_voice"] is True
+
+            # CSRF required
+            assert (
+                await client.post(
+                    "/api/control/voice", json={"active": True}, headers={"Origin": url}
+                )
+            ).status_code == 403
+
+            started = await client.post("/api/control/voice", json={"active": True}, headers=hdrs)
+            assert started.status_code == 200
+            assert started.json()["voice_active"] is True
+            assert started.json()["voice_ready"] is True
+
+            stopped = await client.post("/api/control/voice", json={"active": False}, headers=hdrs)
+            assert stopped.status_code == 200
+            assert stopped.json()["voice_active"] is False
+    finally:
+        await server.close()

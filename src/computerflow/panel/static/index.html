@@ -55,6 +55,16 @@
 
     <div id="cpu-fallback-banner" class="alert warn hidden"></div>
 
+    <div id="voice-inactive-banner" class="card banner hidden">
+      <div>
+        <strong>Spracheingabe &amp; Push-to-Talk sind nicht aktiv</strong>
+        <p class="muted">ComputerFlow läuft aktuell nur im Panel-Modus. Starte die Spracheingabe oder nutze <code>.\Start-ComputerFlow.ps1 -Panel</code>.</p>
+      </div>
+      <div class="row">
+        <button id="banner-voice-start-btn" class="btn primary hidden">Spracheingabe starten</button>
+      </div>
+    </div>
+
     <main>
       <section id="view-overview" class="view active">
         <div class="grid two">
@@ -68,6 +78,7 @@
               <dt>Hardware</dt><dd id="status-hardware">–</dd>
             </dl>
             <div class="row wrap">
+              <button id="voice-toggle-btn" class="btn primary hidden">Spracheingabe starten</button>
               <button id="pause-btn" class="btn">Pausieren</button>
               <button id="practice-toggle-btn" class="btn">Übungsmodus umschalten</button>
               <button id="cancel-btn" class="btn danger">Auftrag abbrechen</button>
