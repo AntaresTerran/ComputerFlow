@@ -121,6 +121,19 @@ async def test_unknown_image_mark_uses_coordinates_or_returns_no_match(coords, m
         await model.close()
 
 
+async def test_followup_correction_preserves_service_and_stop_takes_priority(context):
+    request = InspectUI(kind="inspect_ui", operation="stream", source="Twitch", value="Lena")
+    question = Ask(kind="ask", question="Wie heißt der Kanal?", retry=request)
+    model = backend(lambda _: pytest.fail("local clarification must not call inference"))
+    try:
+        result = await model.plan("Layna ist der Name.", context, Job(5), question)
+        assert result == request.model_copy(update={"value": "Layna"})
+        result = await model.plan("abrechnen.", context, Job(5), question)
+        assert result.kind == "stop"
+    finally:
+        await model.close()
+
+
 async def test_short_app_volume_cannot_turn_into_a_system_volume_reply(context):
     app = context.windows[0].model_copy(update={"application": "Player"})
     context = context.model_copy(update={"windows": (app,)})

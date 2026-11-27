@@ -2,6 +2,12 @@
 
 ## 0.0.3 – 5. November 2026
 
+### Nachbesserungen vom 27. November 2026
+
+- Sichtbare Links können anhand der gesprochenen Schreibvariante gefunden werden. Die Freigabe zeigt den tatsächlich gefundenen Namen an, bei mehreren Treffern fragt ComputerFlow nach.
+- Lesezeichen werden in der Lesezeichenleiste gesucht. ComputerFlow prüft Link oder Lesezeichen am Klickpunkt auch nach der Freigabe erneut.
+- Namenskorrekturen beantworten die offene Rückfrage und behalten den ursprünglichen Fenster- oder Dienstbezug.
+
 ### Nachbesserungen vom 8. November 2026
 
 - Stream-Aufträge trennen Kanal, Dienst und optionales Programm. Im Vollbild kann ComputerFlow einen sichtbaren Kanal-Link anhand seiner Windows-Accessibility-Daten zur Klickfreigabe anbieten.

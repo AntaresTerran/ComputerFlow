@@ -230,6 +230,18 @@ def parse_desktop(command, context):
             source=stream["source"],
             window=stream.groupdict().get("window"),
         )
+    navigation = re.fullmatch(
+        rf"{SWITCH_VERB}\s+(?P<window>.{{1,120}}?)\s+(?:auf|of)\s+(?P<label>.{{1,150}})",
+        text,
+        re.I,
+    )
+    if navigation and matching_surface_windows(context.windows, navigation["window"]):
+        return InspectUI(
+            kind="inspect_ui",
+            operation="activate",
+            value=navigation["label"],
+            window=navigation["window"],
+        )
     launch = re.fullmatch(r"(?:öffne|starte)\s+(?:(?:den|das|die)\s+)?(.{1,150})", text, re.I)
     if (
         launch
@@ -247,18 +259,34 @@ def parse_desktop(command, context):
     )
     if pointer:
         return InspectUI(kind="inspect_ui", operation="cursor", value="Mauszeiger")
-    click = re.fullmatch(
-        r"klick(?:e)?\s+(?:in|bei)\s+(?P<window>.{1,120}?)\s+auf\s+(?P<label>.{1,150})",
-        text,
-        re.I,
-    ) or re.fullmatch(
-        r"(?:klick(?:e)?\s+auf|drücke|wähle)\s+(?P<label>.{1,150}?)(?:\s+im\s+fenster\s+"
-        r"(?P<window>.{1,120}))?",
-        text,
-        re.I,
+    click = (
+        re.fullmatch(
+            r"klick(?:e)?\s+im\s+(?P<source>.{1,80}?)[- ]tab\s+in\s+"
+            r"(?P<window>.{1,120}?)\s+auf\s+(?P<label>.{1,150})",
+            text,
+            re.I,
+        )
+        or re.fullmatch(
+            r"klick(?:e)?\s+(?:in|bei)\s+(?P<window>.{1,120}?)\s+auf\s+(?P<label>.{1,150})",
+            text,
+            re.I,
+        )
+        or re.fullmatch(
+            r"(?:klick(?:e)?\s+auf|drücke|wähle)\s+(?P<label>.{1,150}?)(?:\s+im\s+fenster\s+"
+            r"(?P<window>.{1,120}))?",
+            text,
+            re.I,
+        )
     )
     if click:
         label = re.sub(r"^(?:den|die|das)\s+", "", click["label"], flags=re.I)
+        bookmark = re.fullmatch(r"lesezeichen\s+(.+)|(.+?)[- ]lesezeichen", label, re.I)
+        if bookmark:
+            name = (bookmark[1] or bookmark[2]).strip('"„“ ')
+            if 1 <= len(name) <= 150 and safe_text(name):
+                return InspectUI(
+                    kind="inspect_ui", operation="bookmark", value=name, window=click["window"]
+                )
         tab = re.fullmatch(rf"{TAB_NAME}\s+(.+)|(.+?)[- ]{TAB_NAME}", label, re.I)
         if tab:
             title = (tab[1] or tab[2]).strip('"„“')
@@ -273,7 +301,11 @@ def parse_desktop(command, context):
         if not safe_text(label):
             return Ask(kind="ask", question="Welches sichtbare Element meinst du?")
         return InspectUI(
-            kind="inspect_ui", operation="activate", value=label, window=click["window"]
+            kind="inspect_ui",
+            operation="activate",
+            value=label,
+            window=click["window"],
+            source=click.groupdict().get("source"),
         )
 
     browser = re.fullmatch(
@@ -361,25 +393,43 @@ def matching_surface_windows(windows, name):
     return [w for w in windows if w in apps or (key and f" {key} " in f" {name_words(w.title)} ")]
 
 
+def similar_surface_name(windows, name):
+    key = name_words(name)
+    if len(key) < 5 or " " in key:
+        return None
+    candidates = {}
+    for window in windows:
+        for word in re.findall(r"[^\W_]+", window.title):
+            candidate = word.casefold()
+            if candidate != key and candidate[1:] == key[1:]:
+                candidates.setdefault(candidate, word)
+    return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+
 def matching_stream_links(value, links):
     requested = name_words(value)
     if not requested:
         return []
-    exact = [(label, rect) for label, rect in links if name_words(label) == requested]
+    names = [(label, rect, name_words(label)) for label, rect in links]
+    exact = [(label, rect) for label, rect, name in names if name == requested]
     if exact:
         return exact
-    prefix = [
-        (label, rect) for label, rect in links if name_words(label).startswith(requested + " ")
-    ]
+    prefix = [(label, rect) for label, rect, name in names if name.startswith(requested + " ")]
     if prefix or len(requested) < 4 or " " in requested:
         return prefix
-    # A pronounced handle may use y where German transcription writes i.
-    sound = requested.replace("y", "i")
+    sound = spoken_handle(requested)
     return [
         (label, rect)
-        for label, rect in links
-        if name_words(label).split() and name_words(label).split()[0].replace("y", "i") == sound
+        for label, rect, name in names
+        if name and spoken_handle(name.split(maxsplit=1)[0]) == sound
     ]
+
+
+def spoken_handle(name: str) -> str:
+    # Compare written variants only after exact matches. F6 still displays the observed name.
+    vowels = re.sub(r"(?:ai|ay|ey)", "e", name).replace("y", "i")
+    vowels = re.sub(r"(?<=[aeiou])h$", "", vowels)
+    return re.sub(r"(?<=[bcdfgklmnprstvwz])er$", "a", vowels)
 
 
 def matching_tabs(request: InspectUI, candidates):

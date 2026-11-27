@@ -7,7 +7,7 @@ import pytest
 
 from computerflow.actuator.executor import Executor
 from computerflow.app import Assistant
-from computerflow.brain.desktop import bind_element, parse_desktop
+from computerflow.brain.desktop import bind_element, matching_stream_links, parse_desktop
 from computerflow.core.config import Config, ExecutionConfig
 from computerflow.core.contracts import (
     Act,
@@ -18,7 +18,7 @@ from computerflow.core.contracts import (
     VisualClick,
     WriteText,
 )
-from computerflow.core.errors import ComputerFlowError
+from computerflow.core.errors import ComputerFlowError, PlatformError
 from computerflow.core.jobs import Job, State
 from computerflow.platform.contracts import (
     AudioSession,
@@ -29,6 +29,7 @@ from computerflow.platform.contracts import (
     Window,
 )
 from computerflow.platform.geometry import Rect
+from computerflow.platform.win_desktop import WindowsDesktopUI
 from computerflow.platform.win_uia import WindowsUIA
 from computerflow.platform.windows import WindowsPlatform
 
@@ -214,6 +215,108 @@ def test_clicking_a_named_tab_uses_the_tab_path(context):
         "Firefox",
         "Home Assistant",
     )
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [("Lena", "Layna"), ("Lainer", "Layna"), ("Freiraumre", "freiraumreh")],
+)
+def test_visible_handles_are_matched_to_spoken_variants(spoken, expected):
+    links = (("Layna", Rect(0, 0, 80, 24)), ("freiraumreh", Rect(0, 24, 80, 48)))
+    matches = matching_stream_links(spoken, links)
+    assert [label for label, _ in matches] == [expected]
+    with_duplicate = (*links, (expected, Rect(80, 0, 160, 24)))
+    assert len(matching_stream_links(spoken, with_duplicate)) == 2
+
+
+async def test_bookmark_uses_bookmark_position_instead_of_the_page_link(context, desktop):
+    window = context.windows[0].model_copy(update={"application": "Firefox"})
+    context = context.model_copy(update={"windows": (window,)})
+    area = Rect(0, 0, 600, 400)
+    bookmark = Rect(150, 25, 210, 45)
+
+    async def inspect(window_id, job):
+        return UIContext("ui", window_id, time.monotonic())
+
+    async def bookmarks(window_id, job):
+        assert window_id == window.id
+        return (("Twitch", bookmark),)
+
+    desktop.inspect_ui = inspect
+    desktop.visible_bookmarks = bookmarks
+    desktop.capture = lambda *_, **__: ScreenSnapshot(
+        "screen", window.id, "m", area, area, (600, 400), (0, 0), time.monotonic(), b"test"
+    )
+    assistant = Assistant(Config(), None, desktop, lambda _: None)
+    request = parse_desktop("Klicke bei Firefox auf das Twitch-Lesezeichen.", context)
+    decision, bound = await assistant._ui_decision(request, context, Job(5))
+    assert decision.action.navigation == "bookmark" and decision.action.label == "Twitch"
+    assert bookmark.contains(*area.point(decision.action.x, decision.action.y))
+    assert assistant.executor.needs_confirmation(decision.action, bound)
+
+
+@pytest.mark.parametrize("still_same_link", [True, False])
+async def test_named_link_click_checks_identity_even_if_pixels_change(context, still_same_link):
+    window = context.windows[0]
+    rect = Rect(0, 0, 200, 100)
+    point = (99, 49)
+    screen = ScreenSnapshot(
+        "screen", window.id, "m", rect, rect, (200, 100), point, time.monotonic(), b"unused png"
+    )
+    action = VisualClick(
+        type="visual_click",
+        context_id=context.id,
+        window_id=window.id,
+        snapshot_id=screen.id,
+        x=497,
+        y=495,
+        label="Channel",
+        navigation="link",
+    )
+    context = context.model_copy(update={"screen": screen})
+    clicks, checks = [], []
+    desktop = WindowsDesktopUI.__new__(WindowsDesktopUI)
+    desktop.target = lambda _: (1, window, rect)
+    desktop.screen = SimpleNamespace(
+        client_rect=lambda _: rect,
+        at=lambda _: 1,
+        cursor=lambda: point,
+        monitors=lambda: (("m", rect),),
+    )
+    desktop.input = SimpleNamespace(
+        user32=SimpleNamespace(SetCursorPos=lambda x, y: (x, y) == point),
+        click=lambda: clicks.append(True),
+    )
+    desktop.platform = SimpleNamespace(
+        _window=lambda _: window.model_copy(update={"title": "Channel"}) if clicks else window
+    )
+    desktop._check_capture = lambda _: None
+
+    def check_navigation(action, hwnd, proposed):
+        assert proposed == point
+        checks.append(proposed)
+        if len(checks) == 2 and not still_same_link:
+            raise PlatformError("Link hat sich geändert")
+
+    desktop._check_navigation = check_navigation
+    if still_same_link:
+        assert (await desktop._click(action, context, Job(5))).verified
+        assert clicks == [True]
+    else:
+        with pytest.raises(PlatformError, match="Link hat sich geändert"):
+            await desktop._click(action, context, Job(5))
+        assert not clicks
+    assert len(checks) == 2
+
+
+async def test_similar_scope_is_a_question_and_keeps_the_click_target(context, desktop):
+    window = context.windows[0].model_copy(update={"title": "Twitch – Firefox"})
+    context = context.model_copy(update={"windows": (window,)})
+    assistant = Assistant(Config(), None, desktop, lambda _: None)
+    request = parse_desktop("Klicke in Switch auf Lena.", context)
+    decision, _ = await assistant._ui_decision(request, context, Job(5))
+    assert isinstance(decision, Ask) and decision.reply == "scope" and "Twitch" in decision.question
+    assert decision.retry.value == "Lena"
 
 
 @pytest.mark.parametrize(

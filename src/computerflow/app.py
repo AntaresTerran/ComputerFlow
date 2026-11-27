@@ -15,8 +15,9 @@ from computerflow.brain.desktop import (
     matching_stream_links,
     matching_surface_windows,
     matching_tabs,
+    similar_surface_name,
 )
-from computerflow.brain.grounding import normalized_name
+from computerflow.brain.grounding import name_words, normalized_name
 from computerflow.core.config import Config
 from computerflow.core.contracts import (
     Act,
@@ -125,7 +126,9 @@ class Assistant:
                 ), context
         if request.window_id and request.window_id != context.foreground_id:
             raise PlatformError("Zielfenster hat sich geändert")
-        if request.operation == "activate" and request.window:
+        if request.operation == "activate" and request.source:
+            return await self._tab_decision(request, context, job)
+        if request.operation in {"activate", "bookmark"} and request.window:
             windows = matching_surface_windows(context.windows, request.window)
             if request.scope_tab is not None or all(w.id != context.foreground_id for w in windows):
                 return await self._tab_decision(request, context, job)
@@ -149,6 +152,8 @@ class Assistant:
             return Ask(
                 kind="ask", question="Setze den Fokus in ein bearbeitbares Textfeld."
             ), context
+        if request.operation == "bookmark" or request.operation == "activate" and request.window:
+            return await self._navigation_decision(request, context, ui, job)
         return await self._visual_decision(request, context, ui, job)
 
     async def _open_application(self, request, context, job):
@@ -191,8 +196,9 @@ class Assistant:
 
     async def _tab_decision(self, request, context, job):
         active = next((w for w in context.windows if w.id == context.foreground_id), None)
-        scoped_click = request.operation == "activate"
-        service = request.window if scoped_click else request.source
+        scoped_click = request.operation in {"activate", "bookmark"}
+        service = request.source or (request.window if scoped_click else None)
+        app_bound = request.source is not None or request.operation == "bookmark"
         source_windows = matching_surface_windows(context.windows, service) if service else []
         if request.window_id:
             windows = [active] if active and active.id == request.window_id else []
@@ -203,10 +209,19 @@ class Assistant:
             windows = list(
                 {w.id: w for w in (*source_windows, *priority, *context.windows)}.values()
             )[:12]
-        if scoped_click and not request.window_id:
+        if scoped_click and not app_bound and not request.window_id:
             windows = list({w.id: w for w in (*source_windows, *context.windows)}.values())[:12]
-        if request.window and not scoped_click:
+        if request.window and (not scoped_click or app_bound):
             source_windows = [window for window in source_windows if window in windows]
+        if service and not source_windows and not request.window_id:
+            similar = similar_surface_name(windows or context.windows, service)
+            if similar:
+                return Ask(
+                    kind="ask",
+                    question=f"Meinst du mit „{service}“ den Bereich „{similar}“? Nenne den Namen.",
+                    reply="scope",
+                    retry=request,
+                ), context
         if not windows or len(windows) > 12:
             return Ask(
                 kind="ask",
@@ -249,9 +264,14 @@ class Assistant:
                     kind="ask", question=f"Aktiviere den Tab von „{service}“ erneut."
                 ), context
             if scoped_click:
-                return await self._ui_decision(
-                    request.model_copy(update={"window": None, "scope_tab": None}), context, job
-                )
+                inspect_ui = getattr(self.platform, "inspect_ui", None)
+                ui = await job.guard(inspect_ui(context.foreground_id, job)) if inspect_ui else None
+                if ui:
+                    context = context.model_copy(update={"ui": ui})
+                    bound = bind_element(request, context)
+                    if bound:
+                        return bound, context
+                return await self._navigation_decision(request, context, ui, job)
             source_windows = []
         elif not matches and service and active not in source_windows:
             source = InspectUI(kind="inspect_ui", operation="tab", value=service)
@@ -310,20 +330,32 @@ class Assistant:
             return Ask(
                 kind="ask", question="In welcher App ist der gewünschte Tab geöffnet?", reply="tab"
             ), context
-        link = None
-        links = getattr(self.platform, "visible_links", None)
-        if request.operation == "stream" and links:
-            candidates = matching_stream_links(request.value, await job.guard(links(target, job)))
-            if len(candidates) > 1:
-                return Ask(
-                    kind="ask",
-                    question=(
-                        f"Mehrere sichtbare Links passen zu „{request.value}“. "
-                        "Wie lautet der vollständige Kanalname?"
-                    ),
-                ), context
-            if candidates:
-                link = candidates[0]
+        if request.operation != "tab":
+            return await self._navigation_decision(request, context, ui, job)
+        return await self._visual_decision(request, context, ui, job)
+
+    async def _navigation_decision(self, request, context, ui, job):
+        bookmark = request.operation == "bookmark"
+        inspect = getattr(self.platform, "visible_bookmarks" if bookmark else "visible_links", None)
+        observed = await job.guard(inspect(context.foreground_id, job)) if inspect else ()
+        if bookmark:
+            candidates = [
+                (label, rect)
+                for label, rect in observed
+                if name_words(label) == name_words(request.value)
+            ]
+        else:
+            candidates = matching_stream_links(request.value, observed)
+        if len(candidates) > 1:
+            return Ask(
+                kind="ask",
+                question=(
+                    f"Mehrere sichtbare Ziele passen zu „{request.value}“. "
+                    "Wie lautet der vollständige Name?"
+                ),
+                retry=request,
+            ), context
+        link = candidates[0] if candidates else None
         return await self._visual_decision(request, context, ui, job, link=link)
 
     @staticmethod
@@ -381,24 +413,26 @@ class Assistant:
         if snapshot is None:
             snapshot = capture(context.foreground_id, at_cursor=at_cursor, ui=ui)
         label = request.value
+        navigation = None
+        point = None
         if at_cursor:
             point = snapshot.crop.normalized(*snapshot.cursor)
+        elif link:
+            label, rect = link
+            visible = snapshot.crop.intersect(rect)
+            if visible:
+                point = snapshot.crop.normalized(
+                    (visible.left + visible.right - 1) // 2,
+                    (visible.top + visible.bottom - 1) // 2,
+                )
+                navigation = "bookmark" if request.operation == "bookmark" else "link"
         elif request.operation == "stream":
             locate = getattr(self.backend, "locate_stream", None)
-            point = None
-            if link:
-                label, rect = link
-                visible = snapshot.crop.intersect(rect)
-                if visible:
-                    point = snapshot.crop.normalized(
-                        (visible.left + visible.right - 1) // 2,
-                        (visible.top + visible.bottom - 1) // 2,
-                    )
-            elif locate:
+            if locate:
                 found = await job.guard(locate(request.value, snapshot, job))
                 if found:
                     point, label = found
-        else:
+        elif request.operation != "bookmark":
             locate = getattr(self.backend, "locate", None)
             label = request.value
             if request.operation == "tab":
@@ -411,6 +445,11 @@ class Assistant:
                     f"Ich finde keinen eindeutigen sichtbaren Kanal für „{request.value}“. "
                     "Nenne den angezeigten Kanalnamen oder zeige auf den Link."
                 )
+            elif request.operation == "bookmark":
+                question = (
+                    f"Ich finde kein sichtbares Lesezeichen „{request.value}“. "
+                    "Wie lautet der angezeigte Name?"
+                )
             elif request.operation == "tab":
                 question = f"Welche sichtbare Registerkarte meinst du mit „{request.value}“?"
             else:
@@ -419,6 +458,7 @@ class Assistant:
                 kind="ask",
                 question=question,
                 reply="tab" if request.operation == "tab" else None,
+                retry=request if request.operation in {"stream", "bookmark", "activate"} else None,
             ), context
         return Act(
             kind="act",
@@ -429,8 +469,9 @@ class Assistant:
                 snapshot_id=snapshot.id,
                 x=point[0],
                 y=point[1],
-                label=label if request.operation == "stream" else request.value,
+                label=label if navigation or request.operation == "stream" else request.value,
                 at_cursor=at_cursor,
+                navigation=navigation,
             ),
         ), context.model_copy(update={"screen": snapshot})
 

@@ -1,5 +1,10 @@
 # Lokale Abnahme
 
+## Kanalnamen und Lesezeichen am 27. November 2026
+
+- 238 automatisierte Tests einschließlich lesender Windows-Integration bestanden. Darunter sind die Klickfreigabe für einen belegten Link, der Abbruch nach einem Zielwechsel und die gesprochene Namenskorrektur.
+- Im geöffneten Firefox wurden „Lena“ und „Lainer“ dem sichtbaren Link „Layna“ zugeordnet sowie „Freiraumre“ dem Link „freiraumreh“. Das Lesezeichen „Twitch“ wurde separat in der Lesezeichenleiste gefunden. Die Klickpunkte wurden lesend über Windows UI Automation geprüft. Der Wechsel im echten Kanal oder Browser wurde dabei nicht ausgeführt.
+
 ## Vollbild-Rückmeldung vom 8. November 2026
 
 - 230 automatisierte Tests einschließlich lesender Windows-Integration bestanden. Die synthetische Sprachabnahme bestand ohne Programmliste im Erkennungsprompt. Bei einem undeutlichen App-Namen prüft ein gezielter zweiter Versuch höchstens einen passenden Namen. Ein isoliertes Namensecho wird verworfen.

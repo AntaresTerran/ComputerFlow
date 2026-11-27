@@ -4,6 +4,7 @@ import re
 import time
 from uuid import uuid4
 
+from computerflow.brain.grounding import name_words
 from computerflow.core.errors import PlatformError
 from computerflow.platform.contracts import Element, UIContext
 from computerflow.platform.geometry import Rect
@@ -27,6 +28,7 @@ PATTERNS = {
     "value": (10002, "IUIAutomationValuePattern"),
     "text": (10014, "IUIAutomationTextPattern"),
 }
+BOOKMARKS = re.compile(r"\b(?:lesezeichen|bookmark\w*|favorite\w*)", re.I)
 
 
 class WindowsUIA:
@@ -214,35 +216,88 @@ class WindowsUIA:
                 elements.append(element)
         return UIContext(uuid4().hex, window.id, time.monotonic(), tuple(elements), focus)
 
-    def visible_links(self, hwnd, window, rect, job):
+    def navigation_targets(self, hwnd, window, rect, job, *, kind):
         root = self.client.ElementFromHandle(hwnd)
-        condition = self.client.CreatePropertyCondition(30003, 50005)  # ControlType, Hyperlink.
-        items = root.FindAll(4, condition)  # Descendants of this window.
-        if items.Length > 256:
-            return ()
+        # A bookmark toolbar can expose entries as buttons, links or menu items.
+        roles = (50000, 50005, 50011) if kind == "bookmark" else (50005,)
+        conditions = [self.client.CreatePropertyCondition(30003, role) for role in roles]
+        condition = conditions[0]
+        for extra in conditions[1:]:
+            condition = self.client.CreateOrCondition(condition, extra)
         deadline = time.monotonic() + 1
-        links = {}
-        for index in range(items.Length):
-            job.check()
-            if time.monotonic() >= deadline:
+        parents = [root]
+        if kind == "bookmark":
+            toolbars = root.FindAll(4, self.client.CreatePropertyCondition(30003, 50021))
+            if toolbars.Length > 32:
                 return ()
-            item = items.GetElement(index)
-            try:
-                if (
-                    item.CurrentProcessId != window.pid
-                    or not item.CurrentIsEnabled
-                    or item.CurrentIsOffscreen
-                    or item.CurrentIsPassword
-                ):
+            parents = []
+            for index in range(toolbars.Length):
+                job.check()
+                toolbar = toolbars.GetElement(index)
+                if not toolbar.CurrentIsOffscreen and BOOKMARKS.search(toolbar.CurrentName or ""):
+                    parents.append(toolbar)
+        targets = {}
+        for parent in parents:
+            items = parent.FindAll(4, condition)
+            if items.Length > 256:
+                return ()
+            for index in range(items.Length):
+                job.check()
+                if time.monotonic() >= deadline:
+                    return ()
+                item = items.GetElement(index)
+                try:
+                    label = self._navigation_name(item, root, window.pid, kind)
+                    if not label:
+                        continue
+                    b = item.CurrentBoundingRectangle
+                    visible = rect.intersect(Rect(b.left, b.top, b.right, b.bottom))
+                    if visible:
+                        targets[(label, visible)] = None
+                except self._com_errors:
                     continue
-                label = (item.CurrentName or "").strip()[:150]
-                b = item.CurrentBoundingRectangle
-                visible = rect.intersect(Rect(b.left, b.top, b.right, b.bottom))
-                if label and visible:
-                    links[(label, visible)] = None
-            except self._com_errors:
-                continue
-        return tuple(links)
+        return tuple(targets)
+
+    def _navigation_name(self, item, root, pid, kind):
+        if (
+            item.CurrentProcessId != pid
+            or not item.CurrentIsEnabled
+            or item.CurrentIsOffscreen
+            or item.CurrentIsPassword
+        ):
+            return ""
+        role = item.CurrentControlType
+        label = (item.CurrentName or "").strip()[:150]
+        if kind == "link":
+            return label if role == 50005 else ""
+        if role not in {50000, 50005, 50011} or not label:
+            return ""
+        ancestor = item
+        for _ in range(8):
+            ancestor = self.walker.GetParentElement(ancestor)
+            if not ancestor or self.client.CompareElements(ancestor, root):
+                break
+            if ancestor.CurrentControlType == 50021 and BOOKMARKS.search(
+                ancestor.CurrentName or ""
+            ):
+                return label
+        return ""
+
+    def matches_navigation(self, item, root, pid, kind, label):
+        def comparable(name):
+            if kind == "link":
+                name = re.sub(r"\s+\d[\d.,]*\s+(?:zuschauer|viewers)$", "", name, flags=re.I)
+            return name_words(name)
+
+        expected = comparable(label)
+        for _ in range(12):
+            if not item or self.client.CompareElements(item, root):
+                break
+            observed = comparable(self._navigation_name(item, root, pid, kind))
+            if observed and observed == expected:
+                return True
+            item = self.walker.GetParentElement(item)
+        return False
 
     def resolve(self, hwnd, window, rect, expected, job, *, focused=False):
         root = self.client.ElementFromHandle(hwnd)

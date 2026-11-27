@@ -14,7 +14,11 @@ def command_body(command: str) -> str:
 
 def is_stop_request(command: str) -> bool:
     return bool(
-        re.match(r"^(?:stopp?|abbrechen|abrechen)(?:\s*[.!?;,:]|\s*$)", command_body(command), re.I)
+        re.match(
+            r"^(?:stopp?|abbrechen|abrechen|abrechnen)(?:\s*[.!?;,:]|\s*$)",
+            command_body(command),
+            re.I,
+        )
     )
 
 

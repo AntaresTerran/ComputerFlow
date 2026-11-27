@@ -83,6 +83,23 @@ Never claim an action has executed. If unclear, ask a short German question.
 
 def resolve_reply(command, context, clarification):
     text = command_body(command).rstrip(".!? ")
+    if clarification and clarification.retry:
+        correction = re.fullmatch(r"meine\s+(.+)|(.+?)\s+ist der (?:kanal)?name", text, re.I)
+        name = (correction[1] or correction[2]) if correction else text
+        name = name.strip('"„“ ')
+        if re.fullmatch(r"[\w-]+(?:\s+[\w-]+){0,3}", name) and not re.search(
+            r"\b(?:wechsle|wechsel\w*|klick\w*|öffne|stopp|abbrechen|pause|play|"
+            r"lautstärke|lauter|leiser|auf|of)\b",
+            name,
+            re.I,
+        ):
+            request = clarification.retry
+            field = "value"
+            if clarification.reply == "scope":
+                field = "source" if request.source else "window"
+            limit = {"source": 80, "window": 120, "value": 150}[field]
+            if len(name) <= limit:
+                return request.model_copy(update={field: name})
     if not re.fullmatch(r"[\w%-]+(?:\s+[\w%-]+){0,6}", text):
         return None
     if re.search(r"\b(?:auf|von|in|im|bei|stream|chat|of|schreibe|tippe|klicke)\b", text, re.I):

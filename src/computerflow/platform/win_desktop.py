@@ -115,10 +115,12 @@ class WindowsDesktopUI:
                 "Windows stellt die Registerkarten dieses Fensters nicht bereit"
             ) from exc
 
-    async def visible_links(self, window_id, job):
+    async def navigation_targets(self, window_id, job, *, kind):
         hwnd, window, _ = self.target(window_id)
         try:
-            links = self.uia.visible_links(hwnd, window, self.screen.client_rect(hwnd), job)
+            links = self.uia.navigation_targets(
+                hwnd, window, self.screen.client_rect(hwnd), job, kind=kind
+            )
         except ComputerFlowError:
             raise
         except Exception:
@@ -182,6 +184,8 @@ class WindowsDesktopUI:
         point = snapshot.cursor if action.at_cursor else snapshot.crop.point(action.x, action.y)
         if self.screen.at(point) != hwnd:
             raise PlatformError("Vorgeschlagenes Klickziel liegt nicht im sichtbaren Zielfenster")
+        if action.navigation:
+            self._check_navigation(action, hwnd, point)
         marks = (
             [(n, e.rect.left, e.rect.top) for n, e in snapshot.marks[:12]]
             if self.config.show_marks
@@ -233,9 +237,25 @@ class WindowsDesktopUI:
             return  # No semantic provider at this point; screen and user approval still apply.
         self._check_surface(hwnd, item)
 
-    async def _verify(self, job, window_id, predicate):
+    def _check_navigation(self, action, hwnd, point):
+        current = self.platform._window(hwnd)
+        if current is None or current.id != action.window_id:
+            raise PlatformError("Zielfenster hat sich geändert")
+        try:
+            root = self.uia.client.ElementFromHandle(hwnd)
+            item = self.uia.client.ElementFromPoint(wintypes.POINT(*point))
+            if item and self.uia.matches_navigation(
+                item, root, current.pid, action.navigation, action.label
+            ):
+                self._check_surface(hwnd, item)
+                return
+        except self.uia._com_errors:
+            pass
+        raise PlatformError("Der bestätigte Link liegt nicht mehr am vorgeschlagenen Klickpunkt.")
+
+    async def _verify(self, job, window_id, predicate, *, attempts=9):
         job.state = State.VERIFYING
-        for _ in range(9):
+        for _ in range(attempts):
             job.check()
             self.target(window_id)
             if predicate():
@@ -425,34 +445,41 @@ class WindowsDesktopUI:
             self._check_capture(snapshot.crop)
 
         check()
-        # Verify that the spot still looks like it did when the user approved it.
-        original = Image.open(io.BytesIO(snapshot.png)).convert("RGB")
-        scale_x = original.width / snapshot.crop.width
-        scale_y = original.height / snapshot.crop.height
-        image_bounds = (
-            round((local.left - snapshot.crop.left) * scale_x),
-            round((local.top - snapshot.crop.top) * scale_y),
-            round((local.right - snapshot.crop.left) * scale_x),
-            round((local.bottom - snapshot.crop.top) * scale_y),
-        )
-        old = original.crop(image_bounds)
-        fresh = self.screen.grab(local)
-        if _different(old, fresh, 0.20):
-            raise PlatformError(
-                "Bild am Klickziel hat sich geändert. Bitte nenne den Auftrag erneut."
+        fresh = None
+        if action.navigation:
+            self._check_navigation(action, hwnd, point)
+        else:
+            # Verify that the spot still looks like it did when the user approved it.
+            original = Image.open(io.BytesIO(snapshot.png)).convert("RGB")
+            scale_x = original.width / snapshot.crop.width
+            scale_y = original.height / snapshot.crop.height
+            image_bounds = (
+                round((local.left - snapshot.crop.left) * scale_x),
+                round((local.top - snapshot.crop.top) * scale_y),
+                round((local.right - snapshot.crop.left) * scale_x),
+                round((local.bottom - snapshot.crop.top) * scale_y),
             )
+            fresh = self.screen.grab(local)
+            if _different(original.crop(image_bounds), fresh, 0.20):
+                raise PlatformError(
+                    "Bild am Klickziel hat sich geändert. Bitte nenne den Auftrag erneut."
+                )
         if not self.input.user32.SetCursorPos(*point) or self.screen.at(point) != hwnd:
             raise PlatformError("Mauszeiger konnte nicht sicher auf das Ziel gesetzt werden")
         if initial_cursor != point:
             await job.guard(asyncio.sleep(0.075))
             self._check_capture(local)
-            hovered = self.screen.grab(local)
-            if _different(fresh, hovered, 0.30):
-                raise PlatformError("Beim Zeigen hat sich das Klickziel deutlich geändert")
-            fresh = hovered
+            if fresh is not None:
+                hovered = self.screen.grab(local)
+                if _different(fresh, hovered, 0.30):
+                    raise PlatformError("Beim Zeigen hat sich das Klickziel deutlich geändert")
+                fresh = hovered
         if self.screen.cursor() != point or self.screen.at(point) != hwnd:
             raise PlatformError("Maus oder Klickziel wurde vor der Ausführung übernommen")
-        self._check_point_surface(hwnd, point)
+        if action.navigation:
+            self._check_navigation(action, hwnd, point)
+        else:
+            self._check_point_surface(hwnd, point)
         _, window, _ = self.target(action.window_id)
         job.check()
         job.executed.append(action.type)
@@ -460,15 +487,23 @@ class WindowsDesktopUI:
 
         def changed():
             current = self.platform._window(hwnd)
-            return bool(
-                current and current.id == window.id and current.title != window.title
-            ) or self._changed_at(local, fresh)
+            return bool(current and current.id == window.id and current.title != window.title) or (
+                fresh is not None and self._changed_at(local, fresh)
+            )
 
         verified = await self._verify(
             job,
             action.window_id,
             changed,
+            attempts=25 if action.navigation else 9,
         )
+        if action.navigation:
+            return ActionResult(
+                verified=verified,
+                message="Klick gesendet und neuer Fenstertitel geprüft"
+                if verified
+                else "Klick gesendet. Die Zielseite konnte nicht bestätigt werden.",
+            )
         return ActionResult(
             verified=verified,
             message="Klick gesendet und Änderung am Ziel oder Fenstertitel geprüft"

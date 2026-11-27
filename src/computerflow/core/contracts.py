@@ -78,6 +78,7 @@ class VisualClick(StrictModel):
     y: int = Field(ge=0, le=1000)
     label: str = Field(min_length=1, max_length=150)
     at_cursor: bool = False
+    navigation: Literal["link", "bookmark"] | None = None
 
 
 Action = Annotated[
@@ -100,12 +101,6 @@ class Act(StrictModel):
     action: Action
 
 
-class Ask(StrictModel):
-    kind: Literal["ask"]
-    question: str = Field(min_length=1, max_length=500)
-    reply: Literal["window", "tab", "volume", "play", "pause"] | None = None
-
-
 class Answer(StrictModel):
     kind: Literal["answer"]
     message: str = Field(min_length=1, max_length=500)
@@ -117,13 +112,20 @@ class Stop(StrictModel):
 
 class InspectUI(StrictModel):
     kind: Literal["inspect_ui"]
-    operation: Literal["activate", "write", "chat", "cursor", "tab", "stream"]
+    operation: Literal["activate", "write", "chat", "cursor", "tab", "stream", "bookmark"]
     value: str = Field(min_length=1, max_length=500)
     window: str | None = Field(default=None, min_length=1, max_length=120)
     window_id: Reference | None = None
     source: str | None = Field(default=None, min_length=1, max_length=80)
     exact_tab: bool = False
     scope_tab: tuple[int, ...] | None = None
+
+
+class Ask(StrictModel):
+    kind: Literal["ask"]
+    question: str = Field(min_length=1, max_length=500)
+    reply: Literal["window", "tab", "volume", "play", "pause", "scope"] | None = None
+    retry: InspectUI | None = None
 
 
 class OpenApplication(StrictModel):
