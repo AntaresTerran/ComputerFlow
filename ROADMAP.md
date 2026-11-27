@@ -1,6 +1,6 @@
 # ComputerFlow – Roadmap
 
-Planungsstand 5. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
+Planungsstand 27. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise und Grenzen stehen im [Prüfbericht](docs/VALIDATION.md).
 
 ## Leitlinien
 
@@ -51,17 +51,7 @@ Planungsstand 5. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise
 
 **Erreicht, wenn:** Repräsentative Aufträge auch bei Fokuswechseln, mehreren Monitoren und mehrdeutigen Zielen geprüft funktionieren. Browser-Grundbedienung wird bereits ohne Erweiterung erprobt.
 
-### 0.0.4 – Firefox im Alltag
-
-**Ergebnis:** Die optionale Firefox-Erweiterung ergänzt die allgemeine Browserbedienung um direkte Tab-Aktionen.
-
-- Authentifizierte lokale Verbindung, Tab-Titel/URLs und gezieltes Wechseln.
-- Mehrere Fenster, Browserprofile und ähnliche Tab-Namen mit Kontextprüfung/Rückfragen berücksichtigen.
-- Verbindungsstatus und Fähigkeiten anzeigen; bei fehlender Erweiterung allgemeine Bedienwege verwenden.
-
-**Erreicht, wenn:** Der Beispielauftrag zum Twitch-Tab praktisch funktioniert und Firefox ohne Erweiterung weiterhin über die Grundbedienung ansprechbar bleibt.
-
-### 0.0.5 – Einrichtung und Kontrolle
+### 0.0.4 – Einrichtung und Kontrolle
 
 **Ergebnis:** ComputerFlow lässt sich ohne manuelle Bearbeitung einzelner Konfigurationsdateien einrichten und bedienen.
 
@@ -72,7 +62,7 @@ Planungsstand 5. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise
 
 **Erreicht, wenn:** Eine neue Windows-Installation über die geführte Einrichtung bis zum Probebefehl gelangt und Einstellungen sowie Lösch-/Aufbewahrungsfunktionen bedienbar sind.
 
-### 0.0.6 – Diktieren und Bildschirmassistenz
+### 0.0.5 – Diktieren und Bildschirmassistenz
 
 **Ergebnis:** ComputerFlow hilft beim Schreiben, Lesen und bei Folgeaufträgen.
 
@@ -82,6 +72,16 @@ Planungsstand 5. November 2026. **Aktueller Entwicklungsstand 0.0.3.** Nachweise
 - Ausgabemodi still/knapp/gesprächig sowie durchgängige Sprach-/Panelinteraktion.
 
 **Erreicht, wenn:** Schreiben, Lesen und eindeutige Folgeaufträge praktisch nutzbar sind; Fokuswechsel und Aufnahme-Ausschlüsse korrekt behandelt werden.
+
+### 0.0.6 – Firefox im Alltag
+
+**Ergebnis:** Die optionale Firefox-Erweiterung ergänzt die allgemeine Browserbedienung um direkte Tab-Aktionen.
+
+- Authentifizierte lokale Verbindung, Tab-Titel/URLs und gezieltes Wechseln.
+- Mehrere Fenster, Browserprofile und ähnliche Tab-Namen mit Kontextprüfung/Rückfragen berücksichtigen.
+- Verbindungsstatus und Fähigkeiten anzeigen; bei fehlender Erweiterung allgemeine Bedienwege verwenden.
+
+**Erreicht, wenn:** Der Beispielauftrag zum Twitch-Tab praktisch funktioniert und Firefox ohne Erweiterung weiterhin über die Grundbedienung ansprechbar bleibt.
 
 ### 0.0.7 – Wiederverwendbare Abläufe und Integrationen
 

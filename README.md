@@ -38,7 +38,7 @@ Tray, Web-Panel, der Windows-Installer und weitere Plattformadapter folgen in sp
 - „Computer, Firefox Home Assistant“. Diese Kurzform verwendet einen eindeutig von Windows gemeldeten Tabtitel. Mit „Klicke in … auf …“ lässt sich ein Klick auf die genannte App oder den benannten Dienst eingrenzen.
 - „Computer, schreibe in den Twitch-Chat Hi“. Setze den Cursor ins Nachrichtenfeld des aktiven Chats. ComputerFlow prüft das Feld über Accessibility und fügt den Text als Entwurf ein.
 - „Computer, wechsle den Twitch-Stream auf Harmony“. ComputerFlow sucht nach einer bereits offenen Registerkarte mit Stream- und Dienstnamen oder schlägt ein sichtbares Klickziel im passenden Fenster vor.
-- „Computer, wechsle zu Firefox und fokussiere die Adressleiste“. Browser-Grundaktionen funktionieren über den aktiven Browser. Die optionale Firefox-Erweiterung in 0.0.4 soll zusätzliche Informationen zu Tabs und Browserprofilen liefern.
+- „Computer, wechsle zu Firefox und fokussiere die Adressleiste“. Browser-Grundaktionen funktionieren über den aktiven Browser. Die optionale Firefox-Erweiterung in 0.0.6 soll zusätzliche Informationen zu Tabs und Browserprofilen liefern.
 
 Aufnahmen bleiben im RAM und werden auf den sichtbaren Monitorabschnitt des aktiven Fensters begrenzt. Mit `vision.excluded_apps` und `vision.excluded_titles` lassen sich Oberflächen ausnehmen. Überschneidet sich der Ausschnitt mit einem ausgeschlossenen Fenster, verweigert ComputerFlow die Aufnahme. Die Klickvorschau lässt sich über `vision.preview_ms` einstellen oder ausschalten. Allgemeine Tastenkombinationen und automatisierte Eingaben in erkannte Shell-Oberflächen sind gesperrt.
 
@@ -79,9 +79,9 @@ Die vollständige **[Roadmap](ROADMAP.md)** beginnt bei **0.0.1**. Sie beschreib
 | 0.0.1 | Lokaler Windows-Durchstich mit Push-to-Talk und ersten Systemaktionen |
 | 0.0.2 | Wake Word „Computer“ und alltagstaugliche Audioaufnahme |
 | 0.0.3 | Geprüfte Desktop- und UI-Bedienung |
-| 0.0.4 | Optionale Firefox-Anbindung |
-| 0.0.5 | Panel, Einrichtung und Geräteprofile |
-| 0.0.6 | Diktieren, Bildschirmassistenz und Folgeaufträge |
+| 0.0.4 | Panel, Einrichtung und Geräteprofile |
+| 0.0.5 | Diktieren, Bildschirmassistenz und Folgeaufträge |
+| 0.0.6 | Optionale Firefox-Anbindung |
 | 0.0.7 | Makros und erweiterbare Integrationen |
 
 Spätere 0.x-Stände vertiefen Alltagstauglichkeit, Verteilung, Browser- und Betriebssystemunterstützung. 1.0 erhält bewusst noch keinen Termin.
